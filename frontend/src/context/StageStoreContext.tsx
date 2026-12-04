@@ -766,13 +766,13 @@ export function StageStoreProvider({
         ledgerData,
         notifsData,
       ] = await Promise.all([
-        api.getV3Venues().catch(() => api.getVenues()),
-        api.getV3Events().catch(() => api.getEvents()),
-        api.getRequests(),
-        api.getV3Causes().catch(() => api.getCauses()),
-        api.getBookings(),
-        api.getContributions(),
-        api.getNotifications(),
+        api.getV3Venues().catch(() => api.getVenues().catch(() => null)),
+        api.getV3Events().catch(() => api.getEvents().catch(() => null)),
+        api.getRequests().catch(() => null),
+        api.getV3Causes().catch(() => api.getCauses().catch(() => null)),
+        api.getBookings().catch(() => null),
+        api.getContributions().catch(() => null),
+        api.getNotifications().catch(() => null),
       ]);
 
       if (Array.isArray(venuesData) && venuesData.length > 0) setVenues(venuesData);

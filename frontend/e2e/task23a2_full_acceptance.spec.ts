@@ -84,20 +84,20 @@ test.describe("Task 23A.2: Workspaces Responsive Acceptance & Full Model 1/2/3 B
     await page.setViewportSize({ width: 1280, height: 860 });
     await page.goto("/", { waitUntil: "networkidle" });
 
-    // Model 1 (evt-01) -> open ReservationModal -> VenueView 2D seat selection -> Hold -> Proceed
-    await page.getByRole("button", { name: "Reserve Pass" }).first().click();
+    // Model 1 (evt-02) -> open ReservationModal -> VenueView 2D seat selection -> Hold -> Proceed
+    await page.getByRole("button", { name: "Reserve Pass" }).nth(1).click();
     await expect(page.getByTestId("venueview-audience-canvas")).toBeVisible({
       timeout: 15000,
     });
 
     // Click an available seat group in the 2D SVG
-    const availableSeat = page
-      .locator('[data-seat-status="available"]')
-      .first();
+    const availableSeat = page.locator('[data-seat-status="available"]').first();
     await expect(availableSeat).toBeVisible({ timeout: 10000 });
     await availableSeat.click();
 
-    const holdBtn = page.getByRole("button", { name: /Hold \d+ Selected Seat/i }).first();
+    const holdBtn = page
+      .getByRole("button", { name: /Hold \d+ Selected Seat/i })
+      .first();
     await expect(holdBtn).toBeEnabled({ timeout: 10000 });
     await holdBtn.click();
     const continueBtn = page.getByRole("button", { name: /Continue|Proceed/i }).first();
