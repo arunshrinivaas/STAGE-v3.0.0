@@ -40,7 +40,9 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
   // Safely inject Bearer token from localStorage in browser environment
   if (typeof window !== "undefined") {
     try {
-      const token = localStorage.getItem("stage_auth_token");
+      const token = endpoint.startsWith("/api/v3/")
+        ? localStorage.getItem("stage_v3_auth_token") || localStorage.getItem("stage_auth_token")
+        : localStorage.getItem("stage_auth_token");
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
       }
@@ -80,6 +82,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  v3Login: (payload: { email: string; password: string }) =>
+    request<{ token: string; user: User }>("/api/v3/auth/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   demoLogin: (payload: { role: RoleType | "admin"; userId?: string }) =>
     request<{ token: string; user: User }>("/api/auth/demo-login", {
       method: "POST",
@@ -111,6 +118,9 @@ export const api = {
 
   // Venues
   getVenues: () => request<StageVenue[]>("/api/venues"),
+  getV3Venues: () => request<StageVenue[]>("/api/v3/venues"),
+  getV3Events: () => request<PerformanceEvent[]>("/api/v3/events"),
+  getV3Causes: () => request<SocialCause[]>("/api/v3/causes"),
   getVenue: (venueId: string) => request<StageVenue>(`/api/venues/${venueId}`),
   createVenue: (venue: Omit<StageVenue, "id" | "isDemonstration">) =>
     request<StageVenue>("/api/venues", {
@@ -262,8 +272,27 @@ export const api = {
     paymentAmount?: number;
     idempotencyKey?: string;
     simulatedOutcome?: "successful" | "failed" | "cancelled";
+    holdId?: string;
   }) =>
     request<AudienceBooking>("/api/bookings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createV3Booking: (payload: {
+    eventId: string;
+    ticketCount: number;
+    attendeeName: string;
+    attendeeEmail: string;
+    purchaserPhone?: string;
+    attendees?: Array<{ fullName: string; age: number }>;
+    paymentMethod?: "upi" | "credit_card" | "debit_card" | "net_banking" | "digital_wallet";
+    paymentStatus?: "pending" | "processing" | "successful" | "failed" | "cancelled";
+    paymentAmount?: number;
+    idempotencyKey?: string;
+    simulatedOutcome?: "successful" | "failed" | "cancelled";
+    holdId?: string;
+  }) =>
+    request<{ booking: AudienceBooking; passes: import("@/types").DigitalPassItem[] }>("/api/v3/bookings", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -614,5 +643,322 @@ export const api = {
     request<HelpAgentResponse>("/api/help/ask", {
       method: "POST",
       body: JSON.stringify({ question, role }),
+    }),
+
+  // STAGE v3 Agentic Operating Core (/api/v3/agentic)
+  createAgenticTask: (payload: {
+    objective: string;
+    title?: string;
+    instructions?: string;
+    idempotencyKey?: string;
+    runAsync?: boolean;
+  }) =>
+    request<import("@/types").AgenticTaskDetail>("/api/v3/agentic/tasks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listAgenticTasks: (status?: string) =>
+    request<import("@/types").AgenticTask[]>(
+      status ? `/api/v3/agentic/tasks?status=${encodeURIComponent(status)}` : "/api/v3/agentic/tasks"
+    ),
+  getAgenticTask: (taskId: string) =>
+    request<import("@/types").AgenticTaskDetail>(`/api/v3/agentic/tasks/${taskId}`),
+  pauseAgenticTask: (taskId: string) =>
+    request<import("@/types").AgenticTask>(`/api/v3/agentic/tasks/${taskId}/pause`, {
+      method: "POST",
+    }),
+  resumeAgenticTask: (taskId: string) =>
+    request<import("@/types").AgenticTask>(`/api/v3/agentic/tasks/${taskId}/resume`, {
+      method: "POST",
+    }),
+  cancelAgenticTask: (taskId: string) =>
+    request<import("@/types").AgenticTask>(`/api/v3/agentic/tasks/${taskId}/cancel`, {
+      method: "POST",
+    }),
+  listAgenticApprovals: (status?: string) =>
+    request<import("@/types").AgenticApproval[]>(
+      status ? `/api/v3/agentic/approvals?status=${encodeURIComponent(status)}` : "/api/v3/agentic/approvals"
+    ),
+  decideAgenticApproval: (approvalId: string, approved: boolean, decisionNote?: string) =>
+    request<{ approval: import("@/types").AgenticApproval; task: import("@/types").AgenticTask }>(
+      `/api/v3/agentic/approvals/${approvalId}/decision`,
+      {
+        method: "POST",
+        body: JSON.stringify({ approved, decisionNote }),
+      }
+    ),
+  listAgenticPolicies: () =>
+    request<import("@/types").AgenticPolicy[]>("/api/v3/agentic/policies"),
+  updateAgenticPolicy: (
+    policyId: string,
+    payload: { autonomyLevel?: string; requiresApproval?: boolean; enabled?: boolean }
+  ) =>
+    request<import("@/types").AgenticPolicy>(`/api/v3/agentic/policies/${policyId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  listAgenticSchedules: (taskId?: string) =>
+    request<import("@/types").SchedulingWorkspaceResponse>(
+      taskId ? `/api/v3/agentic/schedules?task_id=${encodeURIComponent(taskId)}` : "/api/v3/agentic/schedules"
+    ),
+  syncAgenticScheduleItem: (itemId: string) =>
+    request<import("@/types").AgenticScheduleItem>(`/api/v3/agentic/schedule-items/${itemId}/sync`, {
+      method: "POST",
+    }),
+  cancelAgenticScheduleItem: (itemId: string) =>
+    request<import("@/types").AgenticScheduleItem>(`/api/v3/agentic/schedule-items/${itemId}/cancel`, {
+      method: "POST",
+    }),
+  listAgenticComms: (taskId?: string) =>
+    request<import("@/types").CommsWorkspaceResponse>(
+      taskId ? `/api/v3/agentic/comms?task_id=${encodeURIComponent(taskId)}` : "/api/v3/agentic/comms"
+    ),
+  sendAgenticMessage: (messageId: string) =>
+    request<import("@/types").CommunicationMessage>(`/api/v3/agentic/comms/messages/${messageId}/send`, {
+      method: "POST",
+    }),
+  revokeCommsAccount: (accountId: string) =>
+    request<import("@/types").CommunicationAccount>(`/api/v3/agentic/comms/accounts/${accountId}`, {
+      method: "DELETE",
+    }),
+  syncCommsInbox: (accountId: string) =>
+    request<{ status: string; history_cursor?: string; processed_replies: number }>(
+      `/api/v3/agentic/comms/accounts/${accountId}/sync-inbox`,
+      { method: "POST" }
+    ),
+  listCivicCases: (eventId?: string) =>
+    request<import("@/types").CivicPermissionCase[]>(
+      eventId ? `/api/v3/agentic/civic-cases?event_id=${encodeURIComponent(eventId)}` : "/api/v3/agentic/civic-cases"
+    ),
+  prepareCivicCorrespondence: (caseId: string) =>
+    request<{ case_id: string; message: import("@/types").CommunicationMessage }>(
+      `/api/v3/agentic/civic-cases/${caseId}/correspondence`,
+      { method: "POST" }
+    ),
+
+  // STAGE v3 Venues & VenueView Digital Twin (/api/v3/venues & /api/v3/venueview)
+  listMyVenuesV3: () => request<StageVenue[]>("/api/v3/venues/my"),
+
+  listVenueLayouts: (venueId: string) =>
+    request<import("@/types").VenueLayoutVersion[]>(`/api/v3/venueview/venues/${venueId}/layouts`),
+
+  getVenueLayoutDetail: (layoutId: string) =>
+    request<import("@/types").VenueLayoutDetail>(`/api/v3/venueview/layouts/${layoutId}`),
+
+  createVenueLayoutDraft: (payload: {
+    venue_id: string;
+    name: string;
+    admission_mode: import("@/types").VenueViewAdmissionMode;
+    calibration_status?: string;
+    bounds_json?: import("@/types").VenueViewBounds;
+  }) =>
+    request<import("@/types").VenueLayoutVersion>("/api/v3/venueview/layouts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateVenueLayoutDraft: (
+    layoutId: string,
+    payload: {
+      name?: string;
+      admission_mode?: import("@/types").VenueViewAdmissionMode;
+      calibration_status?: string;
+      bounds_json?: import("@/types").VenueViewBounds;
+    }
+  ) =>
+    request<import("@/types").VenueLayoutVersion>(`/api/v3/venueview/layouts/${layoutId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  cloneVenueLayoutToDraft: (layoutId: string, name?: string) =>
+    request<import("@/types").VenueLayoutVersion>(`/api/v3/venueview/layouts/${layoutId}/clone-draft`, {
+      method: "POST",
+      body: JSON.stringify(name ? { name } : {}),
+    }),
+
+  validateVenueLayoutCapacity: (layoutId: string) =>
+    request<import("@/types").VenueCapacityReport>(`/api/v3/venueview/layouts/${layoutId}/capacity`),
+
+  publishVenueLayout: (layoutId: string) =>
+    request<import("@/types").VenueLayoutVersion>(`/api/v3/venueview/layouts/${layoutId}/publish`, {
+      method: "POST",
+    }),
+
+  addVenueLevel: (layoutId: string, payload: { name: string; level_index: number; elevation_m?: number }) =>
+    request<import("@/types").VenueLevel>(`/api/v3/venueview/layouts/${layoutId}/levels`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateVenueLevel: (layoutId: string, levelId: string, payload: { name?: string; level_index?: number; elevation_m?: number }) =>
+    request<import("@/types").VenueLevel>(`/api/v3/venueview/layouts/${layoutId}/levels/${levelId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteVenueLevel: (layoutId: string, levelId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/v3/venueview/layouts/${layoutId}/levels/${levelId}`, {
+      method: "DELETE",
+    }),
+
+  addVenueSection: (
+    layoutId: string,
+    payload: {
+      name: string;
+      code: string;
+      admission_type: import("@/types").VenueViewAdmissionMode;
+      capacity?: number;
+      level_id?: string | null;
+      pricing_tier?: string | null;
+      default_price?: number;
+      is_accessible?: boolean;
+      position_json?: import("@/types").VenueViewPosition;
+      dimensions_json?: import("@/types").VenueViewDimensions;
+      display_order?: number;
+    }
+  ) =>
+    request<import("@/types").VenueSection>(`/api/v3/venueview/layouts/${layoutId}/sections`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateVenueSection: (layoutId: string, sectionId: string, payload: Record<string, any>) =>
+    request<import("@/types").VenueSection>(`/api/v3/venueview/layouts/${layoutId}/sections/${sectionId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteVenueSection: (layoutId: string, sectionId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/v3/venueview/layouts/${layoutId}/sections/${sectionId}`, {
+      method: "DELETE",
+    }),
+
+  addVenueZone: (
+    layoutId: string,
+    payload: {
+      section_id: string;
+      name: string;
+      zone_type?: string;
+      capacity: number;
+      area_sqm: number;
+      position_json?: import("@/types").VenueViewPosition;
+      dimensions_json?: import("@/types").VenueViewDimensions;
+      is_accessible?: boolean;
+    }
+  ) =>
+    request<import("@/types").VenueZone>(`/api/v3/venueview/layouts/${layoutId}/zones`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateVenueZone: (layoutId: string, zoneId: string, payload: Record<string, any>) =>
+    request<import("@/types").VenueZone>(`/api/v3/venueview/layouts/${layoutId}/zones/${zoneId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteVenueZone: (layoutId: string, zoneId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/v3/venueview/layouts/${layoutId}/zones/${zoneId}`, {
+      method: "DELETE",
+    }),
+
+  addVenueRow: (
+    layoutId: string,
+    payload: { section_id: string; row_label: string; row_order?: number; elevation_m?: number }
+  ) =>
+    request<import("@/types").VenueSeatingRow>(`/api/v3/venueview/layouts/${layoutId}/rows`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteVenueRow: (layoutId: string, rowId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/v3/venueview/layouts/${layoutId}/rows/${rowId}`, {
+      method: "DELETE",
+    }),
+
+  generateVenueSeats: (
+    layoutId: string,
+    payload: {
+      section_id: string;
+      row_label: string;
+      row_order?: number;
+      elevation_m?: number;
+      seat_count: number;
+      starting_seat_number?: number;
+      seat_spacing_m?: number;
+      origin_x_m?: number;
+      origin_z_m?: number;
+      orientation_deg?: number;
+      is_accessible?: boolean;
+    }
+  ) =>
+    request<{ row: import("@/types").VenueSeatingRow; seats: import("@/types").VenueSeat[] }>(
+      `/api/v3/venueview/layouts/${layoutId}/rows/generate-seats`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  addVenueSeat: (layoutId: string, payload: Record<string, any>) =>
+    request<import("@/types").VenueSeat>(`/api/v3/venueview/layouts/${layoutId}/seats`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateVenueSeat: (layoutId: string, seatId: string, payload: Record<string, any>) =>
+    request<import("@/types").VenueSeat>(`/api/v3/venueview/layouts/${layoutId}/seats/${seatId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteVenueSeat: (layoutId: string, seatId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/v3/venueview/layouts/${layoutId}/seats/${seatId}`, {
+      method: "DELETE",
+    }),
+
+  addVenueSpatialFeature: (layoutId: string, payload: Record<string, any>) =>
+    request<import("@/types").VenueSpatialFeature>(`/api/v3/venueview/layouts/${layoutId}/features`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateVenueSpatialFeature: (layoutId: string, featureId: string, payload: Record<string, any>) =>
+    request<import("@/types").VenueSpatialFeature>(`/api/v3/venueview/layouts/${layoutId}/features/${featureId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteVenueSpatialFeature: (layoutId: string, featureId: string) =>
+    request<{ deleted: boolean; id: string }>(`/api/v3/venueview/layouts/${layoutId}/features/${featureId}`, {
+      method: "DELETE",
+    }),
+
+  // STAGE v3 Audience 2D Viewer & Seat Holds (Task 22C)
+  getEventVenueViewer: (eventId: string) =>
+    request<import("@/types").EventVenueViewerData>(`/api/v3/venueview/events/${eventId}/viewer`),
+
+  createEventSeatHold: (
+    eventId: string,
+    payload: {
+      section_id: string;
+      seat_ids?: string[];
+      quantity?: number;
+      idempotency_key?: string;
+      ttl_seconds?: number;
+    }
+  ) =>
+    request<import("@/types").VenueViewHold>(`/api/v3/venueview/events/${eventId}/holds`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listMyEventHolds: (eventId: string) =>
+    request<import("@/types").VenueViewHold[]>(`/api/v3/venueview/events/${eventId}/holds/my`),
+
+  releaseEventSeatHold: (holdId: string) =>
+    request<{ id: string; status: string; released: boolean }>(`/api/v3/venueview/holds/${holdId}`, {
+      method: "DELETE",
     }),
 };

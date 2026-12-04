@@ -161,7 +161,7 @@ export function Navbar({ onOpenSettings }: NavbarProps) {
               <span className="font-editorial text-2xl font-bold tracking-tight text-[#191817] leading-none">
                 STAGE
               </span>
-              <span className="text-[10px] tracking-widest uppercase text-[#8E897F] font-medium hidden sm:inline-block mt-0.5">
+              <span className="text-[10px] tracking-widest uppercase text-[#8E897F] font-medium hidden sm:inline-block lg:hidden xl:inline-block mt-0.5">
                 Where Talent Meets Purpose
               </span>
             </div>
@@ -169,8 +169,7 @@ export function Navbar({ onOpenSettings }: NavbarProps) {
 
           {/* Desktop Navigation */}
           <nav
-            className="hidden lg:flex flex-row flex-nowrap items-center gap-6 shrink-0"
-            style={{ display: "flex", flexDirection: "row", flexWrap: "nowrap", alignItems: "center" }}
+            className="hidden lg:flex flex-row flex-nowrap items-center gap-1.5 xl:gap-5 shrink-0"
             aria-label="Main Navigation"
           >
             {navItems.map((item) => (
@@ -178,7 +177,7 @@ export function Navbar({ onOpenSettings }: NavbarProps) {
                 key={item.label}
                 href={item.href}
                 onClick={(e) => handleLinkClick(e, item.href)}
-                className={`inline-flex items-center whitespace-nowrap shrink-0 px-3.5 py-1.5 text-sm font-medium transition-colors rounded-full ${
+                className={`inline-flex items-center whitespace-nowrap shrink-0 px-2.5 xl:px-3.5 py-1.5 text-sm font-medium transition-colors rounded-full ${
                   item.active
                     ? "text-[#191817] bg-[#F4F2EC]"
                     : "text-[#6B665E] hover:text-[#191817] hover:bg-[#F4F2EC]/60"
@@ -193,7 +192,6 @@ export function Navbar({ onOpenSettings }: NavbarProps) {
           {/* Desktop Actions */}
           <div
             className="hidden lg:flex flex-row flex-nowrap items-center gap-3 shrink-0"
-            style={{ display: "flex", flexDirection: "row", flexWrap: "nowrap", alignItems: "center" }}
           >
             <button
               onClick={() => setIsSearchOpen(true)}

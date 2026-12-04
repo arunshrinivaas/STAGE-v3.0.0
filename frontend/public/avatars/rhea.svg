@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Rhea Sen Audience Avatar">
+  <defs>
+    <linearGradient id="bg-rhea" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#312e81"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="24" fill="url(#bg-rhea)"/>
+  <circle cx="64" cy="48" r="20" fill="#e0e7ff"/>
+  <path d="M30 112c4-21 17-31 34-31s30 10 34 31" fill="#ec4899"/>
+  <circle cx="96" cy="30" r="8" fill="#fbcfe8" opacity="0.35"/>
+</svg>

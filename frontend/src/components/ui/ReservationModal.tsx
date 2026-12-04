@@ -12,7 +12,9 @@ import {
   AlertCircleIcon,
 } from "./Icons";
 import { Badge } from "./Badge";
-import { PerformanceEvent, StageVenue, SocialCause } from "@/types";
+import { PerformanceEvent, StageVenue, SocialCause, VenueViewHold } from "@/types";
+import { api } from "@/services/api";
+import { VenueViewAudienceViewer } from "@/components/venueview/VenueViewAudienceViewer";
 import { useStageStore } from "@/context/StageStoreContext";
 import {
   AttendeeDraft,
@@ -83,6 +85,9 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
   const [idempotencyKey, setIdempotencyKey] = useState<string>("");
   const [model3AdmissionBooking, setModel3AdmissionBooking] = useState<{ bookingCode: string; attendeesCount: number } | null>(null);
   const [authErrorPrompt, setAuthErrorPrompt] = useState<string | null>(null);
+  const [activeVenueHold, setActiveVenueHold] = useState<VenueViewHold | null>(null);
+  const [heldSeatLabels, setHeldSeatLabels] = useState<string[]>([]);
+  const [hasVenueLayout, setHasVenueLayout] = useState(false);
 
   const payloadId = payload?.data ? (payload.data as { id?: string }).id : undefined;
   const payloadType = payload?.type;
@@ -94,13 +99,34 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
     setSubmitError(null);
     setResultData(null);
     setVoluntaryDonation(0);
-    setBookingStep("attendees");
+    setBookingStep(payloadType === "event" ? "seat_selection" : "attendees");
     setPaymentState("pending");
     setPaymentMethod("upi");
     setSimulatedOutcome("successful");
     setIdempotencyKey(`idem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setModel3AdmissionBooking(null);
     setAuthErrorPrompt(null);
+    setActiveVenueHold(null);
+    setHeldSeatLabels([]);
+    setHasVenueLayout(false);
+
+    if (payloadType === "event" && payloadId) {
+      api
+        .getEventVenueViewer(payloadId)
+        .then((v) => {
+          if (v?.has_venue_layout) {
+            setHasVenueLayout(true);
+            setBookingStep("seat_selection");
+          } else {
+            setHasVenueLayout(false);
+            setBookingStep("attendees");
+          }
+        })
+        .catch(() => {
+          setHasVenueLayout(false);
+          setBookingStep("attendees");
+        });
+    }
   }, [payloadType, payloadId]);
 
   const handleTicketCountChange = (nextCount: number) => {
@@ -155,6 +181,11 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
     const ev = payload.data;
     if (ev.status === "cancelled" || ev.seatStatus === "cancelled" || (ev as any).seat_status === "cancelled") {
       setSubmitError("This performance showcase has been cancelled by the organiser and is no longer accepting reservations.");
+      return;
+    }
+    if (hasVenueLayout && !activeVenueHold && stepAction !== "cancel_payment") {
+      setSubmitError("Please select your seats or zone capacity in VenueView and create a hold before continuing.");
+      setBookingStep("seat_selection");
       return;
     }
     const model = ev.eventModel || ev.event_model || "legacy_unclassified";
@@ -327,11 +358,13 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
           : {
               paymentMethod,
               paymentStatus: "successful",
-              paymentAmount: grossPayable,
+              paymentAmount: activeVenueHold ? Number(activeVenueHold.total_amount) : grossPayable,
               idempotencyKey,
               simulatedOutcome,
+              holdId: activeVenueHold?.id,
             }
       );
+      setActiveVenueHold(null);
 
       if (model === "model_2_open_talent" || ticketing === "free_rsvp" || isFree) {
         setBookingStep("result");
@@ -529,14 +562,30 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
       {/* Backdrop */}
       <div
         className="fixed inset-0 bg-[#191817]/60 backdrop-blur-sm transition-opacity"
-        onClick={onClose}
+        onClick={() => {
+          if (activeVenueHold) {
+            api.releaseEventSeatHold(activeVenueHold.id).catch(() => {});
+          }
+          onClose();
+        }}
       />
 
       {/* Modal Dialog */}
-      <div className="relative w-full max-w-lg bg-[#FAFAF7] rounded-3xl border border-[#E8E5DC] shadow-2xl p-6 sm:p-8 z-10 transition-all my-8 text-[#191817]">
+      <div
+        className={`relative w-full ${
+          bookingStep === "seat_selection"
+            ? "max-w-[min(100vw-1.5rem,58rem)]"
+            : "max-w-[min(100vw-1.5rem,34rem)]"
+        } max-h-[90dvh] overflow-y-auto bg-[#FAFAF7] rounded-3xl border border-[#E8E5DC] shadow-2xl p-4 sm:p-7 z-10 transition-all my-4 text-[#191817]`}
+      >
         {/* Close Button */}
         <button
-          onClick={onClose}
+          onClick={() => {
+            if (activeVenueHold) {
+              api.releaseEventSeatHold(activeVenueHold.id).catch(() => {});
+            }
+            onClose();
+          }}
           className="absolute top-5 right-5 p-2 rounded-full text-[#6B665E] hover:text-[#191817] hover:bg-[#F4F2EC] transition-colors"
           aria-label="Close dialog"
         >
@@ -701,19 +750,62 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
                   </div>
                 )}
 
+                {bookingStep === "seat_selection" && (
+                  <div className="space-y-3">
+                    <VenueViewAudienceViewer
+                      eventId={payload.data.id}
+                      onNoLayoutFallback={() => {
+                        setHasVenueLayout(false);
+                        setBookingStep("attendees");
+                      }}
+                      onHoldConfirmedForCheckout={(hold, labels) => {
+                        setActiveVenueHold(hold);
+                        setHeldSeatLabels(labels);
+                        handleTicketCountChange(hold.quantity);
+                        setBookingStep("attendees");
+                      }}
+                    />
+                  </div>
+                )}
+
                 {bookingStep === "attendees" && (
                 <form onSubmit={handleSubmit} className="space-y-4">
+                  {activeVenueHold ? (
+                    <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <strong className="text-emerald-900 block">
+                          Held {activeVenueHold.quantity} Pass(es){" "}
+                          {heldSeatLabels.length > 0 ? `(${heldSeatLabels.join(", ")})` : "(GA)"}
+                        </strong>
+                        <span className="text-emerald-800">
+                          Authoritative Total: ₹{activeVenueHold.total_amount}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await api.releaseEventSeatHold(activeVenueHold.id).catch(() => {});
+                          setActiveVenueHold(null);
+                          setHeldSeatLabels([]);
+                          setBookingStep("seat_selection");
+                        }}
+                        className="px-3 py-1 rounded-lg border border-emerald-400 text-emerald-900 font-medium hover:bg-emerald-100"
+                      >
+                        Change Seats
+                      </button>
+                    </div>
+                  ) : (
                   <div>
                     <label className="block text-xs font-medium text-[#191817] mb-1.5">
                       Number of Passes
                     </label>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {[1, 2, 4, 6].map((num) => (
                         <button
                           key={num}
                           type="button"
                           onClick={() => handleTicketCountChange(num)}
-                          className={`flex-1 py-2 text-xs rounded-xl font-medium border transition-all ${
+                          className={`flex-1 min-w-[4.5rem] py-2 text-xs rounded-xl font-medium border transition-all ${
                             ticketCount === num
                               ? "bg-[#C85A32] text-white border-[#C85A32]"
                               : "bg-white text-[#191817] border-[#E8E5DC] hover:border-[#D5D1C6]"
@@ -724,6 +816,7 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
                       ))}
                     </div>
                   </div>
+                  )}
 
                   {/* Purchaser Information (collected once per booking) */}
                   <div className="p-3.5 bg-white border border-[#E8E5DC] rounded-2xl space-y-3">

@@ -35,10 +35,10 @@ export function HeroSection({
         </div>
 
         {/* Main Grid: Headline & Narrative on Left, Curated Photography on Right */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-16 items-center">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-[clamp(1.5rem,3vw,4rem)] items-center">
           {/* Left Column: Editorial Headline & Actions */}
-          <div className="lg:col-span-7 space-y-6">
-            <h1 className="font-editorial text-4xl sm:text-5xl lg:text-6xl font-medium tracking-tight text-[#191817] leading-[1.08]">
+          <div className="lg:col-span-7 space-y-6 min-w-0">
+            <h1 className="font-editorial text-[clamp(2.1rem,4.5vw,3.75rem)] font-medium tracking-tight text-[#191817] leading-[1.08]">
               Every talent <br className="hidden sm:inline" />
               <span className="italic font-normal text-[#C85A32]">deserves</span> a stage.
             </h1>
@@ -89,15 +89,16 @@ export function HeroSection({
           </div>
 
           {/* Right Column: Editorial Visual Composition */}
-          <div className="lg:col-span-5 relative">
+          <div className="lg:col-span-5 relative min-w-0">
             <div className="relative mx-auto max-w-md lg:max-w-none">
               {/* Primary Visual with Frame */}
-              <div className="relative rounded-2xl overflow-hidden aspect-[4/5] shadow-xl border border-[#E8E5DC] bg-[#191817]">
+              <div className="relative rounded-2xl overflow-hidden aspect-[4/5] min-h-[300px] w-full shadow-xl border border-[#E8E5DC] bg-gradient-to-br from-[#2C2420] via-[#191817] to-[#4A2B1F]">
                 <Image
                   src="https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200&auto=format&fit=crop&q=85"
                   alt="Live dramatic stage performance in an amphitheater"
                   fill
                   priority
+                  loading="eager"
                   className="object-cover opacity-90 transition-transform duration-700 hover:scale-105"
                   sizes="(max-width: 1024px) 100vw, 40vw"
                 />
@@ -128,7 +129,7 @@ export function HeroSection({
                     onSelectSpotlight();
                   }
                 }}
-                className="absolute -bottom-6 -left-4 sm:-left-8 bg-white/95 backdrop-blur-md p-4 rounded-xl border border-[#E8E5DC] shadow-lg max-w-[280px] sm:max-w-[310px] text-left cursor-pointer hover:border-[#C85A32] transition-all group"
+                className="absolute -bottom-5 left-2 sm:-left-6 bg-white/95 backdrop-blur-md p-3.5 sm:p-4 rounded-xl border border-[#E8E5DC] shadow-lg max-w-[calc(100%-1rem)] sm:max-w-[310px] text-left cursor-pointer hover:border-[#C85A32] transition-all group"
               >
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <div className="flex items-center gap-1.5">

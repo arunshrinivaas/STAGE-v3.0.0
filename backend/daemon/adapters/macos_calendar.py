@@ -217,33 +217,50 @@ class MacOSCalendarAdapter(BaseDeviceAdapter):
                 "action": "create_event",
             }
 
-        # Parameterized AppleScript execution via argv
-        script = '''on run argv
-            set eventSummary to item 1 of argv
-            set eventLoc to item 2 of argv
-            set eventDesc to item 3 of argv
-            set targetCalName to item 4 of argv
-            tell application "Calendar"
-                set targetCal to first calendar
-                try
-                    set targetCal to first calendar whose name is targetCalName
-                on error
-                    try
-                        set targetCal to first calendar whose name is "Calendar"
-                    end try
-                end try
-                set startDate to (current date) + 7200
-                set endDate to startDate + 7200
-                set newEvent to make new event at end of events of targetCal with properties {summary:eventSummary, start date:startDate, end date:endDate, location:eventLoc, description:eventDesc}
-                return uid of newEvent
-            end tell
-        end run'''
-        evt_uid = self._run_osascript(script, [title, location, description, calendar_name])
+        # Native JXA event creation with parsed start_iso / end_iso
+        jxa_create = """function run(argv) {
+            var title = argv[0];
+            var location = argv[1] || "";
+            var description = argv[2] || "";
+            var calName = argv[3] || "Calendar";
+            var startIso = argv[4] || "";
+            var endIso = argv[5] || "";
+            var calApp = Application("Calendar");
+            var targetCals = calApp.calendars.whose({name: calName});
+            var targetCal = targetCals.length > 0 ? targetCals[0] : (calApp.calendars.whose({name: "Calendar"}).length > 0 ? calApp.calendars.whose({name: "Calendar"})[0] : calApp.calendars[0]);
+            var startDate = startIso ? new Date(startIso) : new Date(Date.now() + 7200 * 1000);
+            var endDate = endIso ? new Date(endIso) : new Date(startDate.getTime() + 7200 * 1000);
+            var newEvt = calApp.Event({
+                summary: title,
+                startDate: startDate,
+                endDate: endDate,
+                location: location,
+                description: description
+            });
+            targetCal.events.push(newEvt);
+            return newEvt.uid();
+        }"""
+        cmd = [
+            "/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_create,
+            title, location, description, calendar_name,
+            str(start_iso or ""), str(end_iso or ""),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Calendar permission denied. Please grant Calendar access in System Settings -> Privacy & Security -> Calendars."
+                )
+            raise RuntimeError(f"Calendar JXA error ({res.returncode}): {err_msg}")
+        evt_uid = res.stdout.strip()
         return {
             "status": "created",
             "event_id": evt_uid,
             "title": title,
             "calendar": calendar_name,
+            "start_iso": start_iso,
+            "end_iso": end_iso,
             "action": "create_event",
         }
 
@@ -340,3 +357,48 @@ class MacOSCalendarAdapter(BaseDeviceAdapter):
         end run'''
         self._run_osascript(script, [event_id])
         return {"status": "deleted", "event_id": event_id}
+
+    async def check_conflicts(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Detect overlapping calendar events in the requested [start_iso, end_iso] window."""
+        start_iso = params.get("start_iso")
+        end_iso = params.get("end_iso")
+        if not start_iso or not end_iso:
+            return {"has_conflict": False, "conflicts": []}
+
+        target_start = datetime.fromisoformat(str(start_iso).replace("Z", "+00:00"))
+        target_end = datetime.fromisoformat(str(end_iso).replace("Z", "+00:00"))
+        if target_start.tzinfo is None:
+            from datetime import timezone as _tz
+            target_start = target_start.replace(tzinfo=_tz.utc)
+        if target_end.tzinfo is None:
+            from datetime import timezone as _tz
+            target_end = target_end.replace(tzinfo=_tz.utc)
+
+        candidates = await self.search_events({"query": ""})
+        conflicts: List[Dict[str, Any]] = []
+        for ev in candidates:
+            ev_s_raw = ev.get("start_iso")
+            ev_e_raw = ev.get("end_iso")
+            if not ev_s_raw or not ev_e_raw:
+                continue
+            try:
+                ev_s = datetime.fromisoformat(str(ev_s_raw).replace("Z", "+00:00"))
+                ev_e = datetime.fromisoformat(str(ev_e_raw).replace("Z", "+00:00"))
+                if ev_s.tzinfo is None:
+                    from datetime import timezone as _tz
+                    ev_s = ev_s.replace(tzinfo=_tz.utc)
+                if ev_e.tzinfo is None:
+                    from datetime import timezone as _tz
+                    ev_e = ev_e.replace(tzinfo=_tz.utc)
+                if ev_s < target_end and ev_e > target_start:
+                    conflicts.append(
+                        {
+                            "event_id": ev.get("id"),
+                            "title": ev.get("title"),
+                            "start_iso": ev_s_raw,
+                            "end_iso": ev_e_raw,
+                        }
+                    )
+            except Exception:
+                continue
+        return {"has_conflict": len(conflicts) > 0, "conflicts": conflicts}

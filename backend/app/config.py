@@ -1,5 +1,7 @@
 import os
-from pydantic import BaseModel
+from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
+from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
 # Load environment variables from backend/.env if present
@@ -17,6 +19,23 @@ class Settings(BaseModel):
         "DATABASE_PATH",
         os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "stage.db"))
     )
+
+    # PostgreSQL 16 + pgvector Foundation (Optional; SQLite remains active)
+    database_url: Optional[str] = Field(
+        default_factory=lambda: (os.getenv("DATABASE_URL") or "").strip() or None
+    )
+    pg_pool_size: int = Field(
+        default_factory=lambda: max(1, int(os.getenv("PG_POOL_SIZE", "5")))
+    )
+    pg_max_overflow: int = Field(
+        default_factory=lambda: max(0, int(os.getenv("PG_MAX_OVERFLOW", "10")))
+    )
+    pg_pool_timeout: float = Field(
+        default_factory=lambda: max(1.0, float(os.getenv("PG_POOL_TIMEOUT", "30.0")))
+    )
+    pg_pool_recycle: int = Field(
+        default_factory=lambda: max(30, int(os.getenv("PG_POOL_RECYCLE", "1800")))
+    )
     cors_origins: list[str] = [
         o.strip()
         for o in os.getenv("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000").split(",")
@@ -31,6 +50,7 @@ class Settings(BaseModel):
 
     # Redis Venue Search Cache
     redis_url: str = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+    redis_required: bool = os.getenv("REDIS_REQUIRED", "false").lower() in ("true", "1", "yes")
     venue_cache_ttl_seconds: int = int(os.getenv("VENUE_CACHE_TTL_SECONDS", "300"))
 
     # Apache Kafka Configuration
@@ -42,6 +62,7 @@ class Settings(BaseModel):
     kafka_outbox_poll_interval_seconds: float = float(os.getenv("KAFKA_OUTBOX_POLL_INTERVAL_SECONDS", "0.5"))
     kafka_outbox_batch_size: int = int(os.getenv("KAFKA_OUTBOX_BATCH_SIZE", "50"))
     kafka_enabled: bool = os.getenv("KAFKA_ENABLED", "true").lower() in ("true", "1", "yes")
+    kafka_required: bool = os.getenv("KAFKA_REQUIRED", "false").lower() in ("true", "1", "yes")
 
     @property
     def REDIS_URL(self) -> str:
@@ -94,5 +115,36 @@ def get_kafka_consumer_groups() -> tuple[str, str]:
     if not (os.getenv("KAFKA_TOPIC") or settings.kafka_topic or "").strip():
         raise ValueError("KAFKA_TOPIC must not be empty.")
     return notif_group, analytics_group
+
+
+def mask_database_url(url: Optional[str]) -> str:
+    """Return a log-safe database URL with any embedded password redacted."""
+    if not url:
+        return "<unset>"
+    try:
+        parts = urlsplit(url.strip())
+        if parts.password is None:
+            return url.strip()
+        user = parts.username or ""
+        host = parts.hostname or ""
+        port = f":{parts.port}" if parts.port else ""
+        auth = f"{user}:***@" if user else "***@"
+        netloc = f"{auth}{host}{port}"
+        return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    except Exception:
+        return "<redacted-database-url>"
+
+
+def get_postgres_database_url(explicit_url: Optional[str] = None) -> Optional[str]:
+    """Return normalized postgresql+asyncpg URL from env/settings, or None if unset."""
+    raw = (explicit_url if explicit_url is not None else (os.getenv("DATABASE_URL") or settings.database_url or "")).strip()
+    if not raw:
+        return None
+    if raw.startswith("postgres://"):
+        return "postgresql+asyncpg://" + raw[len("postgres://"):]
+    if raw.startswith("postgresql://"):
+        return "postgresql+asyncpg://" + raw[len("postgresql://"):]
+    return raw
+
 
 settings = Settings()

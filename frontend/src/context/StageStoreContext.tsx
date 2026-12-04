@@ -579,6 +579,7 @@ interface StageStoreContextType {
       paymentAmount?: number;
       idempotencyKey?: string;
       simulatedOutcome?: "successful" | "failed" | "cancelled";
+      holdId?: string;
     }
   ) => Promise<AudienceBooking>;
   cancelBooking: (bookingId: string, reason?: string) => Promise<AudienceBooking>;
@@ -765,26 +766,29 @@ export function StageStoreProvider({
         ledgerData,
         notifsData,
       ] = await Promise.all([
-        api.getVenues(),
-        api.getEvents(),
+        api.getV3Venues().catch(() => api.getVenues()),
+        api.getV3Events().catch(() => api.getEvents()),
         api.getRequests(),
-        api.getCauses(),
+        api.getV3Causes().catch(() => api.getCauses()),
         api.getBookings(),
         api.getContributions(),
         api.getNotifications(),
       ]);
 
-      if (venuesData && venuesData.length > 0) setVenues(venuesData);
-      if (eventsData && eventsData.length > 0) setEvents(eventsData);
-      if (requestsData && requestsData.length > 0) setRequests(requestsData);
-      if (causesData && causesData.length > 0) setCauses(causesData);
-      if (bookingsData && bookingsData.length > 0) setBookings(bookingsData);
-      if (ledgerData && ledgerData.length > 0) setLedger(ledgerData);
-      if (notifsData && notifsData.length > 0) setNotifications(notifsData);
+      if (Array.isArray(venuesData) && venuesData.length > 0) setVenues(venuesData);
+      if (Array.isArray(eventsData) && eventsData.length > 0) setEvents(eventsData);
+      if (Array.isArray(requestsData)) setRequests(requestsData);
+      if (Array.isArray(causesData) && causesData.length > 0) setCauses(causesData);
+      if (Array.isArray(bookingsData)) setBookings(bookingsData);
+      if (Array.isArray(ledgerData)) setLedger(ledgerData);
+      if (Array.isArray(notifsData)) setNotifications(notifsData);
       setIsOnline(true);
       setError(null);
 
-      if (typeof window !== "undefined" && localStorage.getItem("stage_auth_token")) {
+      if (
+        typeof window !== "undefined" &&
+        (localStorage.getItem("stage_auth_token") || localStorage.getItem("stage_v3_auth_token"))
+      ) {
         api.getUserSettings().then((s) => setUserSettings(s)).catch(() => {});
         api.getReminders().then((r) => r && setReminders(r.reminders)).catch(() => {});
         api.getMyTalentApplications().then((data) => data && setMyTalentApplications(data)).catch(() => {});
@@ -869,6 +873,14 @@ export function StageStoreProvider({
   const login = async (email: string, password?: string, demoRole?: string): Promise<User> => {
     setIsLoading(true);
     try {
+      if (password) {
+        try {
+          const v3Res = await api.v3Login({ email, password });
+          localStorage.setItem("stage_v3_auth_token", v3Res.token);
+        } catch {
+          // Non-fatal if v3 auth is unavailable for this account
+        }
+      }
       const res = await api.login({ email, password, demoRole });
       setCurrentUser(res.user);
       setToken(res.token);
@@ -992,6 +1004,7 @@ export function StageStoreProvider({
     try {
       api.logout().catch(() => {});
       localStorage.removeItem("stage_auth_token");
+      localStorage.removeItem("stage_v3_auth_token");
       localStorage.removeItem("stage_current_user");
     } catch {
       // Ignore
@@ -1467,18 +1480,34 @@ export function StageStoreProvider({
       paymentAmount?: number;
       idempotencyKey?: string;
       simulatedOutcome?: "successful" | "failed" | "cancelled";
+      holdId?: string;
     }
   ): Promise<AudienceBooking> => {
     try {
-      const booking = await api.createBooking({
-        eventId,
-        ticketCount,
-        attendeeName,
-        attendeeEmail,
-        purchaserPhone,
-        attendees,
-        ...paymentOptions,
-      });
+      const hasV3Token =
+        typeof window !== "undefined" && Boolean(localStorage.getItem("stage_v3_auth_token"));
+      const booking =
+        paymentOptions?.holdId || hasV3Token
+          ? (
+              await api.createV3Booking({
+                eventId,
+                ticketCount,
+                attendeeName,
+                attendeeEmail,
+                purchaserPhone,
+                attendees,
+                ...paymentOptions,
+              })
+            ).booking
+          : await api.createBooking({
+              eventId,
+              ticketCount,
+              attendeeName,
+              attendeeEmail,
+              purchaserPhone,
+              attendees,
+              ...paymentOptions,
+            });
 
       setBookings((prev) => [booking, ...prev]);
 

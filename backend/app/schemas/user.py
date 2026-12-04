@@ -5,6 +5,7 @@ class UserResponse(BaseModel):
     id: str
     name: str
     email: str
+    username: Optional[str] = None
     role: str
     avatarUrl: Optional[str] = None
     bio: Optional[str] = None

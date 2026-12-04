@@ -486,3 +486,540 @@ export interface MunicipalIntimationDocument {
   createdAt: string;
   updatedAt: string;
 }
+
+export type AgenticTaskStatus =
+  | "SUBMITTED"
+  | "PLANNING"
+  | "AWAITING_APPROVAL"
+  | "READY"
+  | "RUNNING"
+  | "VERIFYING"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED"
+  | "PAUSED"
+  | "REQUIRES_INPUT";
+
+export interface AgenticTask {
+  id: string;
+  user_id: string;
+  title: string;
+  objective: string;
+  instructions?: string | null;
+  idempotency_key?: string | null;
+  status: AgenticTaskStatus;
+  current_step_index: number;
+  retry_count: number;
+  max_retries: number;
+  context_json: Record<string, any>;
+  plan_summary?: string | null;
+  result_summary?: string | null;
+  error_message?: string | null;
+  execution_mode: string;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+}
+
+export interface AgenticTaskStep {
+  id: string;
+  task_id: string;
+  step_order: number;
+  title: string;
+  description: string;
+  specialist_agent: string;
+  action_category: string;
+  tool_name?: string | null;
+  depends_on_step_ids: string[];
+  status: string;
+  requires_approval: boolean;
+  input_payload: Record<string, any>;
+  output_payload?: Record<string, any> | null;
+  error_message?: string | null;
+  retry_count: number;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+}
+
+export interface AgenticApproval {
+  id: string;
+  task_id: string;
+  step_id: string;
+  user_id: string;
+  action_category: string;
+  specialist_agent: string;
+  title: string;
+  reason: string;
+  consequence: string;
+  proposed_payload: Record<string, any>;
+  status: "PENDING" | "APPROVED" | "REJECTED" | "CANCELLED";
+  decision_note?: string | null;
+  decided_by?: string | null;
+  decided_at?: string | null;
+  created_at: string;
+}
+
+export interface AgenticPolicy {
+  id: string;
+  user_id: string;
+  name: string;
+  description: string;
+  scope: string;
+  action_category: string;
+  autonomy_level: "AUTO_ALLOW" | "REQUIRE_APPROVAL" | "DENY";
+  requires_approval: boolean;
+  conditions_json: Record<string, any>;
+  enabled: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgenticAuditLog {
+  id: string;
+  task_id: string;
+  step_id?: string | null;
+  approval_id?: string | null;
+  policy_id?: string | null;
+  actor_id: string;
+  actor_type: string;
+  event_type: string;
+  previous_status?: string | null;
+  new_status?: string | null;
+  message: string;
+  metadata_json: Record<string, any>;
+  created_at: string;
+}
+
+export interface AgenticTaskDetail {
+  task: AgenticTask;
+  steps: AgenticTaskStep[];
+  approvals: AgenticApproval[];
+  activity: AgenticAuditLog[];
+}
+
+export interface AgenticSchedule {
+  id: string;
+  user_id: string;
+  task_id?: string | null;
+  event_id?: string | null;
+  title: string;
+  city?: string | null;
+  timezone: string;
+  anchor_at: string;
+  working_hours_start: number;
+  working_hours_end: number;
+  allow_outside_working_hours: boolean;
+  status: string;
+  clarification_question?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgenticScheduleItem {
+  id: string;
+  schedule_id: string;
+  user_id: string;
+  task_id?: string | null;
+  step_id?: string | null;
+  item_type: string;
+  title: string;
+  description?: string | null;
+  offset_days?: number | null;
+  scheduled_at: string;
+  end_at?: string | null;
+  priority: number;
+  list_name?: string | null;
+  calendar_name?: string | null;
+  depends_on_item_ids: string[];
+  internal_reminder_id?: string | null;
+  target_adapter: "internal" | "calendar" | "reminders" | "both";
+  sync_status:
+    | "PLANNED"
+    | "AWAITING_APPROVAL"
+    | "APPROVED"
+    | "ATTEMPTING"
+    | "SYNCED"
+    | "FAILED"
+    | "CANCELLED"
+    | "SKIPPED";
+  external_calendar_id?: string | null;
+  external_reminder_id?: string | null;
+  idempotency_key?: string | null;
+  approval_id?: string | null;
+  retry_count: number;
+  max_retries: number;
+  last_error?: string | null;
+  conflict_detected: boolean;
+  conflict_details?: Record<string, any> | null;
+  last_synced_at?: string | null;
+}
+
+export interface SchedulingWorkspaceResponse {
+  integrationStatus: {
+    ucg_connected: boolean;
+    connected_devices: Array<{
+      device_id: string;
+      device_name: string;
+      platform: string;
+      last_seen_at: number;
+    }>;
+    test_dispatcher_attached?: boolean;
+  };
+  schedules: Array<{
+    schedule: AgenticSchedule;
+    items: AgenticScheduleItem[];
+  }>;
+}
+
+export interface CommunicationAccount {
+  id: string;
+  user_id: string;
+  provider: string;
+  account_email: string;
+  display_name?: string | null;
+  scopes_json: string[];
+  status: "CONNECTED" | "REVOKED" | "ERROR" | "EXPIRED";
+  verified_at?: string | null;
+  last_error?: string | null;
+}
+
+export interface CommunicationMessage {
+  id: string;
+  thread_id: string;
+  user_id: string;
+  task_id?: string | null;
+  direction: "OUTBOUND" | "INBOUND";
+  recipient_email?: string | null;
+  recipient_name?: string | null;
+  recipient_type: string;
+  subject: string;
+  body_text: string;
+  status:
+    | "DRAFTED"
+    | "AWAITING_APPROVAL"
+    | "APPROVED"
+    | "SENDING"
+    | "SENT"
+    | "REPLY_RECEIVED"
+    | "FAILED"
+    | "REJECTED"
+    | "CANCELLED";
+  provider_message_id?: string | null;
+  provider_thread_id?: string | null;
+  last_error?: string | null;
+  classification?: string | null;
+  response_summary?: string | null;
+  sent_at?: string | null;
+  created_at: string;
+}
+
+export interface CommunicationFollowup {
+  id: string;
+  thread_id: string;
+  message_id: string;
+  due_at: string;
+  attempt_count: number;
+  max_followups: number;
+  status: "SCHEDULED" | "SENT" | "CANCELLED" | "ESCALATED" | "FAILED";
+}
+
+export interface CommsWorkspaceResponse {
+  accounts: CommunicationAccount[];
+  contacts: Array<{
+    id: string;
+    contact_type: string;
+    name: string;
+    email?: string | null;
+    source: string;
+    verification_status: string;
+  }>;
+  messages: CommunicationMessage[];
+  followups: CommunicationFollowup[];
+}
+
+export interface CivicRequirementItem {
+  name: string;
+  applicability_status: "confirmed" | "potentially_applicable" | "not_applicable" | "unknown";
+  supporting_document?: string | null;
+  source_excerpt?: string | null;
+  jurisdiction?: string | null;
+  confidence: number;
+  missing_information: string[];
+  recommended_next_action: string;
+}
+
+export interface CivicPermissionCase {
+  id: string;
+  user_id: string;
+  event_id?: string | null;
+  task_id?: string | null;
+  title: string;
+  city?: string | null;
+  jurisdiction?: string | null;
+  authority_name?: string | null;
+  authority_email?: string | null;
+  permission_type: string;
+  status: string;
+  requirements_json: CivicRequirementItem[];
+  required_documents_json: Array<{ name: string; status: string; source_ref?: string | null }>;
+  missing_information_json: string[];
+  approval_evidence_json: Record<string, any>;
+  created_at: string;
+  updated_at: string;
+}
+
+// ==========================================
+// STAGE v3 VenueView Digital Twin Types (Task 22A / 22B)
+// ==========================================
+
+export type VenueViewAdmissionMode = "reserved_seating" | "general_admission" | "hybrid";
+export type VenueViewLayoutStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
+
+export interface VenueViewBounds {
+  width_m: number;
+  depth_m: number;
+  height_m: number;
+}
+
+export interface VenueViewPosition {
+  x: number;
+  y: number;
+  z: number;
+  rotation_deg?: number;
+}
+
+export interface VenueViewDimensions {
+  width_m: number;
+  depth_m: number;
+  height_m?: number;
+}
+
+export interface VenueLayoutVersion {
+  id: string;
+  venue_id: string;
+  owner_id?: string | null;
+  version_number: number;
+  name: string;
+  admission_mode: VenueViewAdmissionMode;
+  status: VenueViewLayoutStatus;
+  coordinate_system: string;
+  unit: string;
+  calibration_status: string;
+  origin_json: Record<string, number>;
+  transform_json: Record<string, any>;
+  bounds_json: VenueViewBounds;
+  validated_capacity: number;
+  published_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VenueLevel {
+  id: string;
+  layout_version_id: string;
+  name: string;
+  level_index: number;
+  elevation_m: number;
+  bounds_json: Record<string, any>;
+  created_at: string;
+}
+
+export interface VenueSection {
+  id: string;
+  layout_version_id: string;
+  level_id?: string | null;
+  name: string;
+  code: string;
+  admission_type: VenueViewAdmissionMode;
+  capacity: number;
+  pricing_tier?: string | null;
+  default_price: string | number;
+  is_accessible: boolean;
+  position_json: VenueViewPosition;
+  dimensions_json: VenueViewDimensions;
+  display_order: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VenueZone {
+  id: string;
+  layout_version_id: string;
+  section_id: string;
+  name: string;
+  zone_type: string;
+  capacity: number;
+  area_sqm: number;
+  position_json: VenueViewPosition;
+  dimensions_json: VenueViewDimensions;
+  is_accessible: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface VenueSeatingRow {
+  id: string;
+  layout_version_id: string;
+  section_id: string;
+  row_label: string;
+  row_order: number;
+  elevation_m: number;
+  created_at: string;
+}
+
+export interface VenueSeat {
+  id: string;
+  layout_version_id: string;
+  section_id: string;
+  row_id: string;
+  seat_label: string;
+  seat_code: string;
+  x_m: number;
+  y_m: number;
+  z_m: number;
+  yaw_deg: number;
+  pitch_deg: number;
+  is_accessible: boolean;
+  restricted_view: boolean;
+  obstruction_note?: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface VenueSpatialFeature {
+  id: string;
+  layout_version_id: string;
+  level_id?: string | null;
+  feature_type: string;
+  name: string;
+  x_m: number;
+  y_m: number;
+  z_m: number;
+  dimensions_json: VenueViewDimensions;
+  metadata_json: Record<string, any>;
+  created_at: string;
+}
+
+export interface VenueGeometryAsset {
+  id: string;
+  layout_version_id: string;
+  asset_type: string;
+  storage_uri: string;
+  format: string;
+  size_bytes: number;
+  checksum_sha256: string;
+  asset_version: string;
+  created_at: string;
+}
+
+export interface VenueLayoutDetail {
+  layout: VenueLayoutVersion;
+  assets: VenueGeometryAsset[];
+  levels: VenueLevel[];
+  sections: VenueSection[];
+  zones: VenueZone[];
+  rows: VenueSeatingRow[];
+  seats: VenueSeat[];
+  spatial_features: VenueSpatialFeature[];
+}
+
+export interface VenueCapacityReport {
+  layout_version_id: string;
+  is_valid: boolean;
+  errors: string[];
+  reserved_capacity: number;
+  general_admission_capacity: number;
+  total_capacity: number;
+  sections: Array<{
+    section_id: string;
+    code: string;
+    admission_type: VenueViewAdmissionMode;
+    validated_capacity: number;
+    active_seats: number;
+    active_zones: number;
+  }>;
+  out_of_bounds_items?: Array<{ kind: string; id: string; label: string; x_m: number; z_m: number }>;
+  missing_geometry_warnings?: string[];
+  duplicate_seat_codes?: string[];
+}
+
+export type SeatDisplayStatus =
+  | "available"
+  | "held"
+  | "booked"
+  | "unavailable"
+  | "restricted"
+  | "selected_by_user";
+
+export interface EventSectionInventoryItem {
+  id: string;
+  section_id: string;
+  admission_type: VenueViewAdmissionMode;
+  total_capacity: number;
+  available_capacity: number;
+  held_capacity: number;
+  reserved_capacity: number;
+  price_amount: number;
+  is_bookable: boolean;
+  status: string;
+}
+
+export interface EventSeatInventoryItem {
+  id: string;
+  seat_id: string;
+  section_id: string;
+  status: "available" | "held" | "reserved" | "blocked";
+  display_status: SeatDisplayStatus;
+  held_by_current_user: boolean;
+  hold_id?: string | null;
+  hold_expires_at?: string | null;
+  price_amount: number;
+  is_bookable: boolean;
+  is_accessible: boolean;
+  restricted_view: boolean;
+  obstruction_note?: string | null;
+}
+
+export interface VenueViewHold {
+  id: string;
+  event_id: string;
+  layout_version_id: string;
+  user_id: string;
+  section_id: string;
+  admission_type: VenueViewAdmissionMode;
+  seat_ids_json: string[];
+  quantity: number;
+  unit_price: string | number;
+  total_amount: string | number;
+  status: "active" | "confirmed" | "released" | "expired";
+  idempotency_key?: string | null;
+  booking_id?: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EventVenueViewerData {
+  event_id: string;
+  has_venue_layout: boolean;
+  layout: VenueLayoutVersion | null;
+  assets?: VenueGeometryAsset[];
+  levels: VenueLevel[];
+  sections: VenueSection[];
+  zones: VenueZone[];
+  rows: VenueSeatingRow[];
+  seats: VenueSeat[];
+  spatial_features: VenueSpatialFeature[];
+  section_inventory: EventSectionInventoryItem[];
+  seat_inventory: EventSeatInventoryItem[];
+  my_holds: VenueViewHold[];
+  pricing: {
+    is_free_booking: boolean;
+    unit_price: number;
+    is_bookable: boolean;
+    reason?: string | null;
+    currency: string;
+  };
+}

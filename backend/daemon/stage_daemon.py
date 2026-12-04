@@ -262,30 +262,32 @@ class STAGELocalDaemon:
             # Calendar Adapter
             elif method in ("calendar_list", "calendar.list", "list_calendars"):
                 result = await self.calendar_adapter.list_calendars()
-            elif method in ("calendar_search", "calendar.search", "search_events"):
+            elif method in ("calendar_search", "calendar.search", "search_events", "calendar.search_events"):
                 result = await self.calendar_adapter.search_events(params)
-            elif method in ("calendar_read", "calendar.read", "read_event"):
+            elif method in ("calendar_read", "calendar.read", "read_event", "calendar.read_event"):
                 result = await self.calendar_adapter.read_event(params)
-            elif method in ("calendar_create", "calendar.create", "create_event"):
+            elif method in ("calendar_create", "calendar.create", "create_event", "calendar.create_event"):
                 result = await self.calendar_adapter.create_event(params)
-            elif method in ("calendar_update", "calendar.update", "update_event"):
+            elif method in ("calendar_update", "calendar.update", "update_event", "calendar.update_event"):
                 result = await self.calendar_adapter.update_event(params)
-            elif method in ("calendar_delete", "calendar.delete", "delete_event"):
+            elif method in ("calendar_delete", "calendar.delete", "delete_event", "calendar.delete_event"):
                 result = await self.calendar_adapter.delete_event(params)
+            elif method in ("calendar_check_conflicts", "calendar.check_conflicts", "check_conflicts"):
+                result = await self.calendar_adapter.check_conflicts(params)
             # Reminders Adapter
             elif method in ("reminders_list", "reminders.list", "list_lists"):
                 result = await self.reminders_adapter.list_lists()
-            elif method in ("reminders_search", "reminders.search", "search_reminders"):
+            elif method in ("reminders_search", "reminders.search", "search_reminders", "reminders.search_reminders"):
                 result = await self.reminders_adapter.search_reminders(params)
-            elif method in ("reminders_read", "reminders.read", "read_reminder"):
+            elif method in ("reminders_read", "reminders.read", "read_reminder", "reminders.read_reminder"):
                 result = await self.reminders_adapter.read_reminder(params)
-            elif method in ("reminders_create", "reminders.create", "create_reminder"):
+            elif method in ("reminders_create", "reminders.create", "create_reminder", "reminders.create_reminder"):
                 result = await self.reminders_adapter.create_reminder(params)
-            elif method in ("reminders_update", "reminders.update", "update_reminder"):
+            elif method in ("reminders_update", "reminders.update", "update_reminder", "reminders.update_reminder"):
                 result = await self.reminders_adapter.update_reminder(params)
-            elif method in ("reminders_complete", "reminders.complete", "complete_reminder"):
+            elif method in ("reminders_complete", "reminders.complete", "complete_reminder", "reminders.complete_reminder"):
                 result = await self.reminders_adapter.complete_reminder(params)
-            elif method in ("reminders_delete", "reminders.delete", "delete_reminder"):
+            elif method in ("reminders_delete", "reminders.delete", "delete_reminder", "reminders.delete_reminder"):
                 result = await self.reminders_adapter.delete_reminder(params)
             # Notes Adapter
             elif method in ("notes_search", "notes.search", "search_notes"):
@@ -355,11 +357,13 @@ class STAGELocalDaemon:
         while self.running and not self._shutdown_event.is_set():
             try:
                 logger.info(f"Attempting connection to {self.gateway_url}...")
+                is_loopback = "127.0.0.1" in target_url or "localhost" in target_url
                 async with websockets.connect(
                     target_url,
                     additional_headers=headers,
                     open_timeout=10.0,
                     ping_interval=20.0,
+                    proxy=None if is_loopback else True,
                     ping_timeout=20.0,
                 ) as ws:
                     self.ws = ws

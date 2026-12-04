@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="STAGE Admin Branded Avatar">
+  <defs>
+    <linearGradient id="bg-admin" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="24" fill="url(#bg-admin)"/>
+  <path d="M64 22l32 14v26c0 22-14 38-32 46-18-8-32-24-32-46V36l32-14z" fill="none" stroke="#f59e0b" stroke-width="4" stroke-linejoin="round"/>
+  <text x="64" y="72" text-anchor="middle" font-family="system-ui, sans-serif" font-size="28" font-weight="700" fill="#fef3c7">S</text>
+</svg>

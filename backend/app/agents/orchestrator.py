@@ -11,6 +11,7 @@ from app.agents.stage_match import create_stage_match_agent
 from app.agents.civic_assist import create_civic_assist_agent
 from app.agents.impact_flow import create_impact_flow_agent
 from app.agents.local_operator import create_local_operator_agent
+from app.agents.communications import create_communications_agent
 
 DEFAULT_GEMINI_TIMEOUT_MS = 20_000  # 20.0s bounded request deadline
 
@@ -59,10 +60,11 @@ def create_stage_orchestrator(
     civic_assist = create_civic_assist_agent(model=gemini_model)
     impact_flow = create_impact_flow_agent(model=gemini_model)
     local_operator = create_local_operator_agent(model=gemini_model)
+    communications = create_communications_agent(model=gemini_model)
 
     return LlmAgent(
         name="stage_orchestrator",
-        description="Root coordinating agent for the STAGE cultural platform that routes requests to StageMatch, CivicAssist, ImpactFlow, and LocalOperator specialists.",
+        description="Root coordinating agent for the STAGE cultural platform that routes requests to StageMatch, CivicAssist, ImpactFlow, LocalOperator, and Communications specialists.",
         instruction=ORCHESTRATOR_INSTRUCTION,
         model=gemini_model,
         sub_agents=[
@@ -70,5 +72,6 @@ def create_stage_orchestrator(
             civic_assist,
             impact_flow,
             local_operator,
+            communications,
         ],
     )

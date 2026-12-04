@@ -87,6 +87,7 @@ export type PaymentState =
   | "cancelled";
 
 export type BookingStep =
+  | "seat_selection"
   | "attendees"
   | "summary"
   | "payment"

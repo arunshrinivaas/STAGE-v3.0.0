@@ -271,11 +271,21 @@ export function FeaturedPerformances({
                     <button
                       onClick={() => onSelectEvent(event)}
                       type="button"
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#191817] text-white hover:bg-[#C85A32] font-medium text-xs transition-colors shadow-2xs"
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-full font-medium text-xs transition-colors shadow-2xs ${
+                        ((event.eventModel === "model_1_commercial" || event.event_model === "model_1_commercial") &&
+                          event.allocationComplete === false) ||
+                        event.title.includes("[Synthetic Validation Scenario]")
+                          ? "bg-[#FEF2F2] text-[#991B1B] border border-[#FECACA] hover:bg-[#FEE2E2]"
+                          : "bg-[#191817] text-white hover:bg-[#C85A32]"
+                      }`}
                     >
                       <TicketIcon size={13} />
                       <span>
-                        {(event.eventModel === "model_2_open_talent" || event.event_model === "model_2_open_talent")
+                        {((event.eventModel === "model_1_commercial" || event.event_model === "model_1_commercial") &&
+                          event.allocationComplete === false) ||
+                        event.title.includes("[Synthetic Validation Scenario]")
+                          ? "Validation Blocked"
+                          : (event.eventModel === "model_2_open_talent" || event.event_model === "model_2_open_talent")
                           ? (event.ticketingType === "open_walkin" ? "Open Walk-in" : "Free RSVP")
                           : (event.eventModel === "model_3_cause_driven" || event.event_model === "model_3_cause_driven")
                           ? (event.ticketingType === "paid_pass" ? "Reserve Pass" : "Community Free Entry")

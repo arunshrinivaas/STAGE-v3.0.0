@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Priya Sanghavi Venue Provider Avatar">
+  <defs>
+    <linearGradient id="bg-priya" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#475569"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="24" fill="url(#bg-priya)"/>
+  <path d="M26 116V52a38 38 0 0 1 76 0v64" fill="none" stroke="#fbbf24" stroke-width="2" opacity="0.35"/>
+  <circle cx="64" cy="48" r="20" fill="#f1f5f9"/>
+  <path d="M30 112c4-21 17-31 34-31s30 10 34 31" fill="#d97706"/>
+</svg>

@@ -4,7 +4,7 @@ import re
 from typing import Any, Dict, Optional, Tuple
 
 _STAGE_MODEL_PATTERN = re.compile(
-    r"\s*<!--\s*STAGE_MODEL:\s*(.*?)\s*-->",
+    r"\s*<!--\s*(?:STAGE_MODEL|STAGE_META):\s*(.*?)\s*-->",
     re.DOTALL,
 )
 

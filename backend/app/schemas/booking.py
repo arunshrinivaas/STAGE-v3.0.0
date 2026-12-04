@@ -24,6 +24,7 @@ class BookingCreate(BaseModel):
     paymentAmount: Optional[float] = Field(None, alias="paymentAmount")
     idempotencyKey: Optional[str] = Field(None, alias="idempotencyKey")
     simulatedOutcome: Optional[SimulatedOutcomeType] = Field(None, alias="simulatedOutcome")
+    holdId: Optional[str] = Field(None, alias="holdId")
 
     class Config:
         populate_by_name = True

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { VenueImage } from "@/components/ui/VenueImage";
 import {
   BuildingIcon,
@@ -308,7 +309,14 @@ export default function StageProviderDashboardPage() {
             </p>
           </div>
 
-          <div className="shrink-0">
+          <div className="shrink-0 flex flex-wrap items-center gap-2">
+            <Link
+              href="/dashboard/provider/venueview"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-full border border-[#D6CFC2] bg-white text-[#191817] hover:bg-[#F4F2EC] font-medium text-xs sm:text-sm transition-colors shadow-2xs"
+            >
+              <BuildingIcon size={16} />
+              <span>VenueView Layout Editor</span>
+            </Link>
             <button
               onClick={() => setIsAddVenueOpen(true)}
               type="button"

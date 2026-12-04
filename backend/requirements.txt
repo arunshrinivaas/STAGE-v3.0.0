@@ -4,6 +4,10 @@ pydantic==2.14.4
 pydantic-settings==2.16.3
 python-dotenv==1.2.4
 aiosqlite==0.22.1
+sqlalchemy[asyncio]==2.0.52
+asyncpg==0.30.0
+alembic==1.19.1
+pgvector==0.5.0
 google-adk[mcp]==2.15.0
 google-genai==2.34.0
 chromadb==1.5.9

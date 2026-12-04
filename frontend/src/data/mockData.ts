@@ -33,8 +33,10 @@ export const MOCK_PERFORMANCES: PerformanceEvent[] = [
     linkedCause: {
       id: "cause-01",
       name: "Instruments for Riverbank Classrooms",
-      percentageContribution: 30,
+      percentageContribution: 70,
     },
+    eventModel: "model_1_commercial",
+    ticketingType: "paid_pass",
     isDemonstration: true,
     featured: true,
   },
@@ -70,8 +72,10 @@ export const MOCK_PERFORMANCES: PerformanceEvent[] = [
     linkedCause: {
       id: "cause-03",
       name: "Preserving Delta Folk & Classical Traditions",
-      percentageContribution: 25,
+      percentageContribution: 70,
     },
+    eventModel: "model_1_commercial",
+    ticketingType: "paid_pass",
     isDemonstration: true,
     featured: true,
   },
@@ -107,8 +111,10 @@ export const MOCK_PERFORMANCES: PerformanceEvent[] = [
     linkedCause: {
       id: "cause-02",
       name: "Shelter Stories: Creative Therapy for Youth",
-      percentageContribution: 40,
+      percentageContribution: 70,
     },
+    eventModel: "model_1_commercial",
+    ticketingType: "paid_pass",
     isDemonstration: true,
   },
   {
@@ -143,8 +149,10 @@ export const MOCK_PERFORMANCES: PerformanceEvent[] = [
     linkedCause: {
       id: "cause-02",
       name: "Shelter Stories: Creative Therapy for Youth",
-      percentageContribution: 100,
+      percentageContribution: 0,
     },
+    eventModel: "model_2_open_talent",
+    ticketingType: "free_rsvp",
     isDemonstration: true,
   },
   {
@@ -179,8 +187,10 @@ export const MOCK_PERFORMANCES: PerformanceEvent[] = [
     linkedCause: {
       id: "cause-04",
       name: "Green Stages: Low-Carbon Public Art",
-      percentageContribution: 50,
+      percentageContribution: 100,
     },
+    eventModel: "model_3_cause_driven",
+    ticketingType: "open_walkin",
     isDemonstration: true,
   },
   {
@@ -215,8 +225,10 @@ export const MOCK_PERFORMANCES: PerformanceEvent[] = [
     linkedCause: {
       id: "cause-01",
       name: "Instruments for Riverbank Classrooms",
-      percentageContribution: 20,
+      percentageContribution: 70,
     },
+    eventModel: "model_1_commercial",
+    ticketingType: "paid_pass",
     isDemonstration: true,
   },
 ];

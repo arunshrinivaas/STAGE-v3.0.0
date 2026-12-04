@@ -196,7 +196,7 @@ export function UnifiedAiAssistant() {
   return (
     <>
       {/* 1. Persistent Floating Action Trigger Button */}
-      <div className="fixed bottom-6 right-6 z-40">
+      <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40">
         <button
           onClick={() => setIsOpen(!isOpen)}
           type="button"
@@ -215,7 +215,7 @@ export function UnifiedAiAssistant() {
 
       {/* 2. Slide-Over Panel */}
       {isOpen && (
-        <div className="fixed inset-y-0 right-0 z-50 w-full sm:w-[500px] md:w-[560px] bg-[#FAFAF7] border-l border-[#E8E5DC] shadow-2xl flex flex-col transition-all duration-300 text-[#191817] animate-in slide-in-from-right">
+        <div className="fixed inset-y-0 right-0 z-50 w-[min(100vw,560px)] bg-[#FAFAF7] border-l border-[#E8E5DC] shadow-2xl flex flex-col transition-all duration-300 text-[#191817] animate-in slide-in-from-right">
           {/* Header */}
           <div className="p-4 px-6 border-b border-[#E8E5DC] bg-white flex items-center justify-between shrink-0">
             <div className="flex items-center gap-3">

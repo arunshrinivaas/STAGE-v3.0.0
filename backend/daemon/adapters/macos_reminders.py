@@ -200,24 +200,39 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
                 "action": "create_reminder",
             }
 
-        # Native JXA script for reminder creation with safe parameters
+        # Native JXA script for reminder creation with safe parameters, dueDate, and priority
         jxa_create = """function run(argv) {
             var title = argv[0];
             var notes = argv[1] || "";
             var listName = argv[2] || "";
+            var dueIso = argv[3] || "";
+            var priority = parseInt(argv[4] || "0", 10) || 0;
             var remApp = Application("Reminders");
             var targetList = remApp.defaultList();
             if (listName) {
                 var found = remApp.lists.whose({name: listName});
                 if (found.length > 0) targetList = found[0];
             }
-            var newRem = remApp.Reminder({name: title, body: notes});
+            var props = {name: title, body: notes};
+            if (dueIso) props.dueDate = new Date(dueIso);
+            if (priority > 0) props.priority = priority;
+            var newRem = remApp.Reminder(props);
             targetList.reminders.push(newRem);
             return JSON.stringify({status: "created", id: newRem.id(), title: title, list: targetList.name()});
         }"""
-        cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_create, title, notes, list_name or ""]
+        cmd = [
+            "/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_create,
+            title, notes, list_name or "", str(due_date_iso or ""), str(priority or 0),
+        ]
         res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
-        if res.returncode == 0 and res.stdout.strip():
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Reminders permission denied. Please grant Reminders access in System Settings -> Privacy & Security -> Reminders."
+                )
+            raise RuntimeError(f"Reminders JXA error ({res.returncode}): {err_msg}")
+        if res.stdout.strip():
             try:
                 data = json.loads(res.stdout.strip())
                 return {
@@ -225,6 +240,8 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
                     "reminder_id": data.get("id"),
                     "title": title,
                     "list_name": data.get("list"),
+                    "due_date": due_date_iso,
+                    "priority": priority,
                     "action": "create_reminder",
                 }
             except Exception:
@@ -250,6 +267,8 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
             var remId = argv[0];
             var newTitle = argv[1];
             var newNotes = argv[2];
+            var dueIso = argv[3] || "";
+            var priority = argv[4] || "";
             var remApp = Application("Reminders");
             var lists = remApp.lists();
             for (var i = 0; i < lists.length; i++) {
@@ -258,13 +277,21 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
                     var r = rems[0];
                     if (newTitle) r.name = newTitle;
                     if (newNotes) r.body = newNotes;
+                    if (dueIso) r.dueDate = new Date(dueIso);
+                    if (priority !== "") r.priority = parseInt(priority, 10);
                     return JSON.stringify({status: "updated", id: remId});
                 }
             }
             return JSON.stringify({status: "not_found", id: remId});
         }"""
-        cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_update, reminder_id, params.get("title", ""), params.get("notes", "")]
+        cmd = [
+            "/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_update,
+            reminder_id, params.get("title", ""), params.get("notes", ""),
+            str(params.get("due_date_iso") or ""), str(params.get("priority") if params.get("priority") is not None else ""),
+        ]
         res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
+        if res.returncode != 0 and "-1743" in res.stderr:
+            raise PermissionError("macOS Reminders permission denied.")
         return {"status": "updated", "reminder_id": reminder_id, "action": "update_reminder"}
 
     async def complete_reminder(self, params: Dict[str, Any]) -> Dict[str, Any]:

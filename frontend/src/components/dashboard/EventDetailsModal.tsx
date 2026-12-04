@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
+import Link from "next/link";
 import {
   XIcon,
   CalendarIcon,
@@ -413,6 +414,13 @@ export function EventDetailsModal({
                   Voluntary Contribution
                 </button>
               )}
+              <Link
+                href={`/dashboard/audience/events/${event.id}`}
+                onClick={onClose}
+                className="px-4 py-2 rounded-full border border-[#D6CFC2] bg-white text-[#191817] hover:bg-[#F4F2EC] text-xs font-medium transition-colors"
+              >
+                Select Seats / Venue Map
+              </Link>
               {onReservePass && (
                 <button
                   onClick={() => {

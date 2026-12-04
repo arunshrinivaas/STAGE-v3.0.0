@@ -163,7 +163,7 @@ export function DashboardHeader() {
 
                 {/* Role Switcher Dropdown */}
                 {roleMenuOpen && (
-                  <div className="absolute top-full mt-2 left-1/2 -translate-x-1/2 sm:left-auto sm:right-0 sm:translate-x-0 w-72 bg-white rounded-2xl border border-[#E8E5DC] shadow-xl p-2 z-50 animate-in fade-in slide-in-from-top-2">
+                  <div className="absolute top-full mt-2 left-1/2 -translate-x-1/2 sm:left-auto sm:right-0 sm:translate-x-0 w-[min(18rem,calc(100vw-1rem))] bg-white rounded-2xl border border-[#E8E5DC] shadow-xl p-2 z-50 animate-in fade-in slide-in-from-top-2">
                     <div className="px-3 py-2 border-b border-[#F4F2EC] flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-[#8E897F]">
                       <span>Switch Workspace</span>
                       <span className="text-[#C85A32]">Demo Mode</span>
