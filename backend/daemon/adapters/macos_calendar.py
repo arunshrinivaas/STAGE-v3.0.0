@@ -168,6 +168,7 @@ class MacOSCalendarAdapter(BaseDeviceAdapter):
             for ev in events:
                 if ev.get("id") == event_id:
                     return ev
+            return None
         return events[0] if events else None
 
     async def create_event(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -178,7 +179,7 @@ class MacOSCalendarAdapter(BaseDeviceAdapter):
         start_iso = params.get("start_iso")
         end_iso = params.get("end_iso")
         location = params.get("location", "")
-        description = params.get("description", "")
+        description = params.get("description") or params.get("notes", "")
         calendar_name = params.get("calendar_name", "Calendar")
         booking_ref = params.get("booking_ref", "")
 
@@ -279,42 +280,65 @@ class MacOSCalendarAdapter(BaseDeviceAdapter):
                     ev[field] = params[field]
             return {"status": "updated", "event_id": event_id, "action": "update_event"}
 
-        # Native AppleScript update
-        script = '''on run argv
-            set targetUid to item 1 of argv
-            set newSummary to item 2 of argv
-            set newLoc to item 3 of argv
-            set newDesc to item 4 of argv
-            tell application "Calendar"
-                set matchingEvents to {}
-                try
-                    set targetCal to first calendar whose name is "Calendar"
-                    set matchingEvents to (events of targetCal whose uid is targetUid)
-                end try
-                if (count of matchingEvents) is 0 then
-                    repeat with c in calendars
-                        try
-                            set matchingEvents to (events of c whose uid is targetUid)
-                            if (count of matchingEvents) > 0 then exit repeat
-                        end try
-                    end repeat
-                end if
-                if (count of matchingEvents) > 0 then
-                    set targetEvt to first item of matchingEvents
-                    if newSummary is not "" then set summary of targetEvt to newSummary
-                    if newLoc is not "" then set location of targetEvt to newLoc
-                    if newDesc is not "" then set description of targetEvt to newDesc
-                    return targetUid
-                end if
-            end tell
-            return ""
-        end run'''
-        res = self._run_osascript(script, [
+        # Native JXA update supporting summary, location, description, startDate, and endDate
+        jxa_update = """function run(argv) {
+            var targetUid = argv[0];
+            var newSummary = argv[1] || "";
+            var newLoc = argv[2] || "";
+            var newDesc = argv[3] || "";
+            var newStartIso = argv[4] || "";
+            var newEndIso = argv[5] || "";
+            var preferredCal = argv[6] || "Calendar";
+            var calApp = Application("Calendar");
+            var cals = calApp.calendars.whose({writable: true})();
+            var ordered = [];
+            for (var i = 0; i < cals.length; i++) {
+                try {
+                    if (cals[i].name() === preferredCal) {
+                        ordered.unshift(cals[i]);
+                    } else {
+                        ordered.push(cals[i]);
+                    }
+                } catch (e) {
+                    ordered.push(cals[i]);
+                }
+            }
+            for (var i = 0; i < ordered.length; i++) {
+                try {
+                    var evts = ordered[i].events.whose({uid: targetUid})();
+                    if (evts.length > 0) {
+                        var ev = evts[0];
+                        if (newSummary) ev.summary = newSummary;
+                        if (newLoc) ev.location = newLoc;
+                        if (newDesc) ev.description = newDesc;
+                        if (newStartIso) ev.startDate = new Date(newStartIso);
+                        if (newEndIso) ev.endDate = new Date(newEndIso);
+                        return targetUid;
+                    }
+                } catch (e) {}
+            }
+            return "";
+        }"""
+        cmd = [
+            "/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_update,
             event_id,
-            params.get("title", ""),
-            params.get("location", ""),
-            params.get("description", ""),
-        ])
+            params.get("title") or "",
+            params.get("location") or "",
+            params.get("description") or params.get("notes") or "",
+            str(params.get("start_iso") or ""),
+            str(params.get("end_iso") or ""),
+            str(params.get("calendar_name") or "Calendar"),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=25.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Calendar permission denied. Please grant Calendar access in System Settings -> Privacy & Security -> Calendars."
+                )
+            raise RuntimeError(f"Calendar JXA update error ({res.returncode}): {err_msg}")
+        if not res.stdout.strip():
+            raise FileNotFoundError(f"Calendar event '{event_id}' not found in Apple Calendar.")
         return {"status": "updated", "event_id": event_id, "action": "update_event"}
 
     async def delete_event(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -332,30 +356,49 @@ class MacOSCalendarAdapter(BaseDeviceAdapter):
                 return {"status": "deleted", "event_id": event_id}
             raise FileNotFoundError(f"Calendar event '{event_id}' not found.")
 
-        script = '''on run argv
-            set targetUid to item 1 of argv
-            tell application "Calendar"
-                set matchingEvents to {}
-                try
-                    set targetCal to first calendar whose name is "Calendar"
-                    set matchingEvents to (events of targetCal whose uid is targetUid)
-                end try
-                if (count of matchingEvents) is 0 then
-                    repeat with c in calendars
-                        try
-                            set matchingEvents to (events of c whose uid is targetUid)
-                            if (count of matchingEvents) > 0 then exit repeat
-                        end try
-                    end repeat
-                end if
-                if (count of matchingEvents) > 0 then
-                    delete (first item of matchingEvents)
-                    return targetUid
-                end if
-            end tell
-            return ""
-        end run'''
-        self._run_osascript(script, [event_id])
+        jxa_delete = """function run(argv) {
+            var targetUid = argv[0];
+            var preferredCal = argv[1] || "Calendar";
+            var calApp = Application("Calendar");
+            var cals = calApp.calendars.whose({writable: true})();
+            var ordered = [];
+            for (var i = 0; i < cals.length; i++) {
+                try {
+                    if (cals[i].name() === preferredCal) {
+                        ordered.unshift(cals[i]);
+                    } else {
+                        ordered.push(cals[i]);
+                    }
+                } catch (e) {
+                    ordered.push(cals[i]);
+                }
+            }
+            for (var i = 0; i < ordered.length; i++) {
+                try {
+                    var evts = ordered[i].events.whose({uid: targetUid})();
+                    if (evts.length > 0) {
+                        calApp.delete(evts[0]);
+                        return targetUid;
+                    }
+                } catch (e) {}
+            }
+            return "";
+        }"""
+        cmd = [
+            "/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_delete,
+            event_id,
+            str(params.get("calendar_name") or "Calendar"),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=25.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Calendar permission denied. Please grant Calendar access in System Settings -> Privacy & Security -> Calendars."
+                )
+            raise RuntimeError(f"Calendar JXA delete error ({res.returncode}): {err_msg}")
+        if not res.stdout.strip():
+            raise FileNotFoundError(f"Calendar event '{event_id}' not found in Apple Calendar.")
         return {"status": "deleted", "event_id": event_id}
 
     async def check_conflicts(self, params: Dict[str, Any]) -> Dict[str, Any]:

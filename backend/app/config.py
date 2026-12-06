@@ -48,6 +48,20 @@ class Settings(BaseModel):
     gemini_api_key: str | None = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     ai_model: str = os.getenv("STAGE_AI_MODEL", "gemini-2.5-flash")
 
+    # Travel Intelligence — Zero-Cost OSRM Default + Optional Google Routes (Task 25.6 / 25.6.2)
+    travel_routing_provider: str = Field(
+        default_factory=lambda: (os.getenv("TRAVEL_ROUTING_PROVIDER") or "osrm").strip().lower()
+    )
+    osrm_base_url: str = Field(
+        default_factory=lambda: (os.getenv("OSRM_BASE_URL") or "https://router.project-osrm.org").strip().rstrip("/")
+    )
+    google_maps_routes_api_key: Optional[str] = Field(
+        default_factory=lambda: (os.getenv("GOOGLE_MAPS_ROUTES_API_KEY") or "").strip() or None
+    )
+    travel_provider_timeout_seconds: float = Field(
+        default_factory=lambda: max(1.0, min(30.0, float(os.getenv("TRAVEL_PROVIDER_TIMEOUT_SECONDS", "6.0"))))
+    )
+
     # Redis Venue Search Cache
     redis_url: str = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
     redis_required: bool = os.getenv("REDIS_REQUIRED", "false").lower() in ("true", "1", "yes")

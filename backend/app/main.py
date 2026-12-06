@@ -49,6 +49,7 @@ from app.routers.v3_talent import (
 )
 from app.routers.v3_venues import router as v3_venues_router
 from app.routers.v3_venueview import router as v3_venueview_router
+from app.routers.v3_journeys import router as v3_journeys_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -131,6 +132,7 @@ app.include_router(v3_talent_router)
 app.include_router(v3_opportunities_router)
 app.include_router(v3_applications_router)
 app.include_router(v3_venueview_router)
+app.include_router(v3_journeys_router)
 
 @app.get("/")
 def root():

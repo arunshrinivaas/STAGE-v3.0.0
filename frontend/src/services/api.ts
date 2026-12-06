@@ -607,6 +607,76 @@ export const api = {
   getUcgAuditLedger: (limit: number = 50, adapter?: string) =>
     request<any[]>(adapter ? `/api/ucg/audit?limit=${limit}&adapter=${adapter}` : `/api/ucg/audit?limit=${limit}`),
 
+  // Milestone 25: Autonomous Event Journeys
+  listMyJourneys: () => request<any[]>("/api/v3/journeys"),
+  getJourneyDetail: (journeyOrBookingId: string) =>
+    request<any>(`/api/v3/journeys/${encodeURIComponent(journeyOrBookingId)}`),
+  listTravelOrigins: () => request<any[]>("/api/v3/journeys/origins/me"),
+  saveTravelOrigin: (payload: {
+    id?: string;
+    origin_type: "home" | "work" | "custom";
+    label: string;
+    address: string;
+    lat?: number;
+    lng?: number;
+    is_default?: boolean;
+    consent_granted: boolean;
+  }) =>
+    request<any>("/api/v3/journeys/origins/me", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteTravelOrigin: (originId: string) =>
+    request<any>(`/api/v3/journeys/origins/me/${encodeURIComponent(originId)}`, {
+      method: "DELETE",
+    }),
+  refreshJourneyTravel: (
+    journeyId: string,
+    payload: {
+      origin_id?: string;
+      origin_label?: string;
+      origin_lat?: number;
+      origin_lng?: number;
+      arrival_buffer_min?: number;
+      travel_mode?: string;
+    }
+  ) =>
+    request<any>(`/api/v3/journeys/${encodeURIComponent(journeyId)}/travel/refresh`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  prepareJourney: (
+    bookingId: string,
+    origin?: { origin_label?: string; origin_lat?: number; origin_lng?: number }
+  ) =>
+    request<any>(`/api/v3/journeys/prepare/${encodeURIComponent(bookingId)}`, {
+      method: "POST",
+      body: JSON.stringify(origin || {}),
+    }),
+  approveJourney: (
+    journeyId: string,
+    decision: "approved_all" | "approved_selected" | "deferred",
+    selectedActionIds?: string[]
+  ) =>
+    request<any>(`/api/v3/journeys/${encodeURIComponent(journeyId)}/approve`, {
+      method: "POST",
+      body: JSON.stringify({ decision, selected_action_ids: selectedActionIds }),
+    }),
+  retryJourney: (journeyId: string) =>
+    request<any>(`/api/v3/journeys/${encodeURIComponent(journeyId)}/retry`, {
+      method: "POST",
+    }),
+  revokeJourneyConsent: (journeyId: string) =>
+    request<any>(`/api/v3/journeys/${encodeURIComponent(journeyId)}/revoke`, {
+      method: "POST",
+    }),
+  getJourneyPolicy: () => request<any>("/api/v3/journeys/policies/me"),
+  updateJourneyPolicy: (updates: Record<string, any>) =>
+    request<any>("/api/v3/journeys/policies/me", {
+      method: "PUT",
+      body: JSON.stringify(updates),
+    }),
+
   // Event Mutations & Change History
   updateEvent: (eventId: string, data: EventUpdatePayload) =>
     request<PerformanceEvent>(`/api/events/${eventId}`, {

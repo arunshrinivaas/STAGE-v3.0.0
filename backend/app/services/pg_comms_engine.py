@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 import os
 import re
@@ -65,6 +66,27 @@ def decrypt_secret(ciphertext: str) -> str:
 
 class GmailHistoryExpiredError(Exception):
     """Raised when Gmail History API returns 404 for an expired startHistoryId."""
+
+
+def compute_message_content_hash(
+    *,
+    recipient_email: Optional[str],
+    subject: str,
+    body_text: str,
+    attachments: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """Compute a deterministic SHA-256 hash binding approval to exact email content."""
+    canonical = json.dumps(
+        {
+            "recipient_email": (recipient_email or "").strip().lower(),
+            "subject": subject or "",
+            "body_text": body_text or "",
+            "attachments": attachments or [],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def validate_oauth_redirect_uri(redirect_uri: str) -> str:
@@ -415,7 +437,7 @@ class AutonomousCommsService:
 
         venues = await self.venues_repo.list_venues(city=city, is_published=True, limit=5)
         for v in venues[:2]:
-            u = await self.users_repo.get_by_id(v.owner_id)
+            u = await self.users_repo.get_by_id(v.provider_id) if v.provider_id else None
             email = u.email if u else None
             contacts.append(
                 await self.comms_repo.create_contact(
@@ -515,6 +537,12 @@ class AutonomousCommsService:
         )
 
         if initial_status == "AWAITING_APPROVAL" and task_id and step_id:
+            content_hash = compute_message_content_hash(
+                recipient_email=recipient_email,
+                subject=subject,
+                body_text=body_text,
+                attachments=safe_attachments,
+            )
             appr = await self.agentic_repo.create_approval(
                 task_id=task_id,
                 step_id=step_id,
@@ -527,7 +555,17 @@ class AutonomousCommsService:
                     f"Approving authorizes dispatching email to {recipient_email or '(missing email)'}. "
                     "Official civic submissions still require human review."
                 ),
-                proposed_payload={"message_id": msg.id, "recipient_email": recipient_email},
+                proposed_payload={
+                    "message_id": msg.id,
+                    "task_id": task_id,
+                    "action": action_category,
+                    "recipient_name": recipient_name,
+                    "recipient_email": recipient_email,
+                    "subject": subject,
+                    "body_text": body_text,
+                    "attachments": safe_attachments,
+                    "content_hash": content_hash,
+                },
             )
             updated = await self.comms_repo.update_message(message_id=msg.id, approval_id=appr.id)
             assert updated is not None
@@ -565,16 +603,33 @@ class AutonomousCommsService:
             assert cancelled is not None
             return cancelled
 
-        if decision.requires_approval and not auto_approved_by_step:
-            if msg.status != "APPROVED":
-                if msg.approval_id:
-                    appr = await self.agentic_repo.get_approval(msg.approval_id)
-                    if appr is None or appr.status != "APPROVED":
-                        await self.comms_repo.update_message(message_id=msg.id, status="AWAITING_APPROVAL")
-                        raise HTTPException(status_code=409, detail="Message requires user approval before dispatch.")
-                else:
+        if decision.requires_approval:
+            if msg.approval_id:
+                appr = await self.agentic_repo.get_approval(msg.approval_id)
+                if appr is None or appr.status != "APPROVED":
                     await self.comms_repo.update_message(message_id=msg.id, status="AWAITING_APPROVAL")
                     raise HTTPException(status_code=409, detail="Message requires user approval before dispatch.")
+                expected_hash = (appr.proposed_payload or {}).get("content_hash")
+                if expected_hash:
+                    actual_hash = compute_message_content_hash(
+                        recipient_email=msg.recipient_email,
+                        subject=msg.subject,
+                        body_text=msg.body_text,
+                        attachments=msg.attachments_json,
+                    )
+                    if actual_hash != expected_hash:
+                        await self.comms_repo.update_message(
+                            message_id=msg.id,
+                            status="AWAITING_APPROVAL",
+                            last_error="Message content modified after approval; re-approval required.",
+                        )
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Message content modified after approval; new approval required.",
+                        )
+            elif msg.status != "APPROVED" and not auto_approved_by_step:
+                await self.comms_repo.update_message(message_id=msg.id, status="AWAITING_APPROVAL")
+                raise HTTPException(status_code=409, detail="Message requires user approval before dispatch.")
 
         if not msg.recipient_email or not _EMAIL_RE.match(msg.recipient_email.strip()):
             failed = await self.comms_repo.update_message(

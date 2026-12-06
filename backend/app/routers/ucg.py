@@ -1,6 +1,7 @@
 """FastAPI router for STAGE Unified Context Gateway (UCG).
 Provides authenticated WebSocket endpoint and device pairing lifecycle management.
 """
+import asyncio
 import json
 import logging
 from typing import List, Optional, Dict, Any
@@ -10,10 +11,13 @@ from fastapi import (
     WebSocketDisconnect,
     HTTPException,
     Depends,
+    Header,
     Query,
     status,
 )
 from app.services.auth import require_role
+from app.services.pg_auth import PostgresAuthService, get_pg_current_user
+from app.postgres import get_session_factory
 from app.database import get_db
 from app.ucg.models import (
     PairingCodeRequest,
@@ -38,6 +42,13 @@ from app.ucg.security import (
     authenticate_device_token,
     revoke_device,
     get_device_info_for_user,
+)
+from app.ucg.pg_security import (
+    pg_create_pairing_code_for_user,
+    pg_confirm_pairing_code,
+    pg_authenticate_device_token,
+    pg_list_user_devices,
+    pg_revoke_device,
 )
 from app.ucg.gateway import ucg_gateway
 from app.ucg.compact_tools import local_status, local_search, local_read
@@ -70,8 +81,13 @@ async def ucg_websocket_endpoint(
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Missing device token")
         return
 
-    # Verify token
-    device_auth = authenticate_device_token(raw_token)
+    # Verify token (PostgreSQL when configured, else SQLite)
+    factory = get_session_factory()
+    if factory is not None:
+        async with factory() as pg_session:
+            device_auth = await pg_authenticate_device_token(pg_session, raw_token)
+    else:
+        device_auth = authenticate_device_token(raw_token)
     if not device_auth:
         logger.warning("Rejected UCG WebSocket connection: invalid or revoked device token.")
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid device credentials")
@@ -92,34 +108,69 @@ async def ucg_websocket_endpoint(
         websocket=websocket,
     )
 
+    async def _heartbeat_loop():
+        while True:
+            await asyncio.sleep(15.0)
+            await ucg_gateway.broadcast_ping()
+
+    hb_task = asyncio.create_task(_heartbeat_loop())
+
     try:
         while True:
             raw_text = await websocket.receive_text()
+            conn.touch()
             ucg_gateway.handle_incoming_response(raw_text)
     except WebSocketDisconnect:
         logger.info(f"UCG device WebSocket disconnected: {device_id}")
     except Exception as e:
         logger.warning(f"Error on UCG WebSocket for {device_id}: {e}")
     finally:
+        hb_task.cancel()
         await ucg_gateway.unregister_device(device_id, reason="Connection closed")
 
 # --- Device Pairing & Management Endpoints ---
+
+async def _resolve_ucg_user(
+    authorization: Optional[str] = Header(None),
+) -> Dict[str, Any]:
+    factory = get_session_factory()
+    if factory is not None:
+        async with factory() as pg_session:
+            user = await get_pg_current_user(
+                authorization=authorization,
+                auth_service=PostgresAuthService(pg_session),
+            )
+            return {"id": user.id, "role": user.role, "email": user.email}
+    return require_role(["performer", "provider", "audience", "organiser", "admin"])(
+        authorization=authorization
+    )
+
 
 @router.post(
     "/pair/request",
     response_model=PairingCodeResponse,
     summary="Request short-lived 6-digit pairing code for new local device",
 )
-def request_device_pairing(
+async def request_device_pairing(
     payload: PairingCodeRequest,
-    current_user: dict = Depends(require_role(["performer", "provider", "audience", "organiser", "admin"])),
+    current_user: dict = Depends(_resolve_ucg_user),
 ):
     """Generate a single-use 6-digit pairing code (TTL: 5 minutes) bound to authenticated user."""
-    code, expires_at, ttl = create_pairing_code_for_user(
-        user_id=current_user["id"],
-        device_name=payload.device_name,
-        platform=payload.platform,
-    )
+    factory = get_session_factory()
+    if factory is not None:
+        async with factory() as pg_session:
+            code, expires_at, ttl = await pg_create_pairing_code_for_user(
+                pg_session,
+                user_id=current_user["id"],
+                device_name=payload.device_name,
+                platform=payload.platform,
+            )
+    else:
+        code, expires_at, ttl = create_pairing_code_for_user(
+            user_id=current_user["id"],
+            device_name=payload.device_name,
+            platform=payload.platform,
+        )
 
     return PairingCodeResponse(
         pairing_code=code,
@@ -133,17 +184,31 @@ def request_device_pairing(
     response_model=PairingConfirmResponse,
     summary="Validate pairing code and issue permanent high-entropy device token",
 )
-def confirm_device_pairing(payload: PairingConfirmRequest):
+async def confirm_device_pairing(payload: PairingConfirmRequest):
     """Daemon calls this endpoint with the user-provided pairing code to receive credentials."""
-    pair_res = confirm_pairing_code(
-        pairing_code=payload.pairing_code,
-        device_name=payload.device_name,
-        platform=payload.platform,
-        os_version=payload.os_version,
-        architecture=payload.architecture,
-        daemon_version=payload.daemon_version,
-        capabilities=payload.capabilities,
-    )
+    factory = get_session_factory()
+    if factory is not None:
+        async with factory() as pg_session:
+            pair_res = await pg_confirm_pairing_code(
+                pg_session,
+                pairing_code=payload.pairing_code,
+                device_name=payload.device_name,
+                platform=payload.platform,
+                os_version=payload.os_version,
+                architecture=payload.architecture,
+                daemon_version=payload.daemon_version,
+                capabilities=payload.capabilities,
+            )
+    else:
+        pair_res = confirm_pairing_code(
+            pairing_code=payload.pairing_code,
+            device_name=payload.device_name,
+            platform=payload.platform,
+            os_version=payload.os_version,
+            architecture=payload.architecture,
+            daemon_version=payload.daemon_version,
+            capabilities=payload.capabilities,
+        )
     if not pair_res:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -165,10 +230,33 @@ def confirm_device_pairing(payload: PairingConfirmRequest):
     response_model=List[UserDeviceResponse],
     summary="List all registered devices for authenticated user",
 )
-def list_user_devices(
-    current_user: dict = Depends(require_role(["performer", "provider", "audience", "organiser", "admin"])),
+async def list_user_devices(
+    current_user: dict = Depends(_resolve_ucg_user),
 ):
     """Retrieve all devices bound to the current user with live connection indicators."""
+    factory = get_session_factory()
+    if factory is not None:
+        async with factory() as pg_session:
+            rows = await pg_list_user_devices(pg_session, current_user["id"])
+        return [
+            UserDeviceResponse(
+                id=r["id"],
+                user_id=r["user_id"],
+                device_name=r["device_name"],
+                platform=r["platform"],
+                os_version=r.get("os_version"),
+                architecture=r.get("architecture"),
+                daemon_version=r.get("daemon_version"),
+                capabilities=r.get("capabilities_json") or {},
+                is_active=bool(r["is_active"]),
+                is_connected=ucg_gateway.is_device_connected(r["id"]),
+                last_connected_at=str(r["last_connected_at"]) if r.get("last_connected_at") else None,
+                created_at=str(r["created_at"]),
+                permissions=r.get("permissions") or {},
+            )
+            for r in rows
+        ]
+
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
@@ -221,10 +309,15 @@ def list_user_devices(
 )
 async def delete_user_device(
     device_id: str,
-    current_user: dict = Depends(require_role(["performer", "provider", "audience", "organiser", "admin"])),
+    current_user: dict = Depends(_resolve_ucg_user),
 ):
     """Revoke device authorization. Disconnects active WebSocket session immediately."""
-    ok = revoke_device(device_id=device_id, user_id=current_user["id"])
+    factory = get_session_factory()
+    if factory is not None:
+        async with factory() as pg_session:
+            ok = await pg_revoke_device(pg_session, device_id=device_id, user_id=current_user["id"])
+    else:
+        ok = revoke_device(device_id=device_id, user_id=current_user["id"])
     if not ok:
         raise HTTPException(status_code=404, detail="Device not found or not owned by user.")
 

@@ -135,9 +135,18 @@ DEFAULT_POLICIES: list[dict[str, Any]] = [
     },
 ]
 
+_MANDATORY_APPROVAL_CATEGORIES = frozenset(
+    {
+        "external_email_send",
+        "civic_authority_correspondence",
+    }
+)
+
 _ALWAYS_APPROVAL_KEYWORDS = (
     ("external_communication", ("do not contact", "don't contact", "without my approval", "no external")),
+    ("external_email_send", ("do not contact", "don't contact", "without my approval", "no external")),
     ("application_submission", ("do not submit", "don't submit", "submit any application", "without my approval")),
+    ("civic_authority_correspondence", ("do not submit", "don't submit", "submit any application", "without my approval")),
     ("financial_commitment", ("without explicit approval", "no financial", "never exceed")),
 )
 
@@ -191,6 +200,29 @@ class PolicyEngineService:
             p for p in policies if p.enabled and p.action_category == action_category
         ]
 
+        # 1. Strictest DENY always blocks execution
+        for p in matching:
+            if p.autonomy_level == "DENY":
+                return PolicyDecision(
+                    allowed=False,
+                    requires_approval=False,
+                    autonomy_level="DENY",
+                    policy_id=p.id,
+                    reason=f"Blocked by policy '{p.name}'.",
+                )
+
+        # 2. Mandatory approval categories cannot be bypassed by AUTO_ALLOW
+        if action_category in _MANDATORY_APPROVAL_CATEGORIES:
+            pid = matching[0].id if matching else None
+            return PolicyDecision(
+                allowed=True,
+                requires_approval=True,
+                autonomy_level="REQUIRE_APPROVAL",
+                policy_id=pid,
+                reason=f"Mandatory server-side approval enforced for '{action_category}'.",
+            )
+
+        # 3. User-instruction keyword overrides
         combined_text = f"{objective_text}\n{instructions_text}".lower()
         for cat, phrases in _ALWAYS_APPROVAL_KEYWORDS:
             if action_category == cat and any(ph in combined_text for ph in phrases):
@@ -213,16 +245,7 @@ class PolicyEngineService:
                 reason=f"No enabled auto-allow policy for '{action_category}'; approval required.",
             )
 
-        # Strictest enabled rule wins: DENY > REQUIRE_APPROVAL > AUTO_ALLOW
-        for p in matching:
-            if p.autonomy_level == "DENY":
-                return PolicyDecision(
-                    allowed=False,
-                    requires_approval=False,
-                    autonomy_level="DENY",
-                    policy_id=p.id,
-                    reason=f"Blocked by policy '{p.name}'.",
-                )
+        # 4. Remaining enabled rules: REQUIRE_APPROVAL > AUTO_ALLOW
         for p in matching:
             if p.autonomy_level == "REQUIRE_APPROVAL" or p.requires_approval:
                 return PolicyDecision(

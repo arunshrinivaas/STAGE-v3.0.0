@@ -126,8 +126,15 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
             return JSON.stringify(results);
         }"""
         cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_script, query, booking_ref]
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
-        if res.returncode == 0 and res.stdout.strip():
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Reminders permission denied. Please grant Reminders access in System Settings -> Privacy & Security -> Reminders."
+                )
+            raise RuntimeError(f"Reminders JXA search error ({res.returncode}): {err_msg}")
+        if res.stdout.strip():
             try:
                 return json.loads(res.stdout.strip())
             except Exception:
@@ -137,22 +144,51 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
     async def read_reminder(self, params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Read reminder details by ID or booking reference."""
         reminder_id = params.get("reminder_id")
-        booking_ref = params.get("booking_ref")
+        booking_ref = params.get("booking_ref") or params.get("booking_code")
 
         if self._mock_mode:
             if reminder_id and reminder_id in self._mock_reminders:
                 return self._mock_reminders[reminder_id]
+            if reminder_id:
+                return None
             if booking_ref:
                 for rem in self._mock_reminders.values():
                     if booking_ref in rem.get("notes", ""):
                         return rem
             return None
 
-        rems = await self.search_reminders({"query": "", "booking_ref": booking_ref or ""})
         if reminder_id:
-            for r in rems:
-                if r.get("id") == reminder_id:
-                    return r
+            jxa_read = """function run(argv) {
+                var remId = argv[0];
+                var remApp = Application("Reminders");
+                var lists = remApp.lists();
+                for (var i = 0; i < lists.length; i++) {
+                    var rems = lists[i].reminders.whose({id: remId})();
+                    if (rems.length > 0) {
+                        var r = rems[0];
+                        return JSON.stringify({
+                            id: r.id(),
+                            title: r.name() || "",
+                            notes: r.body() || "",
+                            completed: r.completed(),
+                            due_date: r.dueDate() ? r.dueDate().toISOString() : null,
+                            list_name: lists[i].name()
+                        });
+                    }
+                }
+                return "";
+            }"""
+            cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_read, str(reminder_id)]
+            res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+            if res.returncode != 0:
+                err_msg = res.stderr.strip()
+                if "-1743" in err_msg:
+                    raise PermissionError("macOS Reminders permission denied.")
+                raise RuntimeError(f"Reminders JXA read error ({res.returncode}): {err_msg}")
+            out = res.stdout.strip()
+            return json.loads(out) if out else None
+
+        rems = await self.search_reminders({"query": "", "booking_ref": booking_ref or ""})
         return rems[0] if rems else None
 
     async def create_reminder(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -161,10 +197,10 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
         if not title:
             raise ValueError("Parameter 'title' is required.")
         notes = params.get("notes", "")
-        due_date_iso = params.get("due_date_iso")
+        due_date_iso = params.get("due_date_iso") or params.get("due_iso")
         priority = params.get("priority", "normal")
         list_name = params.get("list_name")
-        booking_ref = params.get("booking_ref", "")
+        booking_ref = params.get("booking_ref") or params.get("booking_code") or ""
 
         # Duplicate check
         if booking_ref:
@@ -287,11 +323,21 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
         cmd = [
             "/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_update,
             reminder_id, params.get("title", ""), params.get("notes", ""),
-            str(params.get("due_date_iso") or ""), str(params.get("priority") if params.get("priority") is not None else ""),
+            str(params.get("due_date_iso") or params.get("due_iso") or ""), str(params.get("priority") if params.get("priority") is not None else ""),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
-        if res.returncode != 0 and "-1743" in res.stderr:
-            raise PermissionError("macOS Reminders permission denied.")
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError("macOS Reminders permission denied.")
+            raise RuntimeError(f"Reminders JXA update error ({res.returncode}): {err_msg}")
+        if res.stdout.strip():
+            try:
+                data = json.loads(res.stdout.strip())
+                if data.get("status") == "not_found":
+                    raise FileNotFoundError(f"Reminder '{reminder_id}' not found in Apple Reminders.")
+            except json.JSONDecodeError:
+                pass
         return {"status": "updated", "reminder_id": reminder_id, "action": "update_reminder"}
 
     async def complete_reminder(self, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -352,5 +398,17 @@ class MacOSRemindersAdapter(BaseDeviceAdapter):
             return JSON.stringify({status: "not_found", id: remId});
         }"""
         cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_del, reminder_id]
-        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError("macOS Reminders permission denied.")
+            raise RuntimeError(f"Reminders JXA delete error ({res.returncode}): {err_msg}")
+        if res.stdout.strip():
+            try:
+                data = json.loads(res.stdout.strip())
+                if data.get("status") == "not_found":
+                    raise FileNotFoundError(f"Reminder '{reminder_id}' not found in Apple Reminders.")
+            except json.JSONDecodeError:
+                pass
         return {"status": "deleted", "reminder_id": reminder_id}

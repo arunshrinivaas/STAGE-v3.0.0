@@ -1,0 +1,542 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { api } from "@/services/api";
+
+interface AutonomousJourneyPanelProps {
+  bookingId: string;
+  compact?: boolean;
+}
+
+const STATUS_BADGE: Record<string, string> = {
+  AWAITING_APPROVAL: "bg-amber-100 text-amber-900 border-amber-300",
+  EXECUTING: "bg-blue-100 text-blue-900 border-blue-300",
+  SYNCHRONIZED: "bg-emerald-100 text-emerald-900 border-emerald-300",
+  PARTIAL_ATTENTION: "bg-orange-100 text-orange-900 border-orange-300",
+  CANCELLED: "bg-slate-200 text-slate-800 border-slate-300",
+  FAILED: "bg-red-100 text-red-900 border-red-300",
+  COMPLETED: "bg-emerald-100 text-emerald-900 border-emerald-300",
+  PENDING_APPROVAL: "bg-amber-100 text-amber-900 border-amber-300",
+  REQUIRES_PERMISSION: "bg-orange-100 text-orange-900 border-orange-300",
+  RETRY_PENDING: "bg-yellow-100 text-yellow-900 border-yellow-300",
+  SKIPPED: "bg-slate-100 text-slate-600 border-slate-200",
+};
+
+const APP_LABEL: Record<string, string> = {
+  calendar: "macOS Calendar",
+  reminders: "macOS Reminders",
+  notes: "macOS Notes",
+  maps: "Apple Maps",
+  gmail: "Gmail",
+};
+
+export function AutonomousJourneyPanel({ bookingId, compact = false }: AutonomousJourneyPanelProps) {
+  const [detail, setDetail] = useState<any | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [showCustomise, setShowCustomise] = useState(false);
+  const [origins, setOrigins] = useState<any[]>([]);
+  const [showTravelEdit, setShowTravelEdit] = useState(false);
+  const [originInput, setOriginInput] = useState("");
+  const [saveOriginConsent, setSaveOriginConsent] = useState(false);
+  const [bufferInput, setBufferInput] = useState<number>(30);
+  const [modeInput, setModeInput] = useState<string>("driving");
+
+  const loadJourney = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      let data: any;
+      try {
+        data = await api.getJourneyDetail(bookingId);
+      } catch {
+        data = await api.prepareJourney(bookingId);
+      }
+      setDetail(data);
+      setBufferInput(Number(data?.journey?.arrival_buffer_min || 30));
+      setModeInput(String(data?.journey?.travel_mode || "driving"));
+      setOriginInput(String(data?.journey?.origin_label || ""));
+      try {
+        const savedOrigins = await api.listTravelOrigins();
+        setOrigins(Array.isArray(savedOrigins) ? savedOrigins : []);
+      } catch {
+        // Non-fatal if user has no saved origins yet
+      }
+      const pending = (data?.actions || [])
+        .filter((a: any) => a.status === "PENDING_APPROVAL")
+        .map((a: any) => a.id);
+      setSelectedIds(pending);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Unable to load autonomous event itinerary.");
+    } finally {
+      setLoading(false);
+    }
+  }, [bookingId]);
+
+  useEffect(() => {
+    loadJourney();
+  }, [loadJourney]);
+
+  const handleDecision = async (decision: "approved_all" | "approved_selected" | "deferred") => {
+    if (!detail?.journey?.id) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const updated = await api.approveJourney(
+        detail.journey.id,
+        decision,
+        decision === "approved_selected" ? selectedIds : undefined
+      );
+      setDetail(updated);
+      setShowCustomise(false);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to execute journey plan.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRefreshTravel = async (selectedOriginId?: string) => {
+    if (!detail?.journey?.id) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      if (saveOriginConsent && originInput.trim() && !selectedOriginId) {
+        await api.saveTravelOrigin({
+          origin_type: "custom",
+          label: originInput.trim().slice(0, 60),
+          address: originInput.trim(),
+          is_default: true,
+          consent_granted: true,
+        });
+      }
+      const updated = await api.refreshJourneyTravel(detail.journey.id, {
+        origin_id: selectedOriginId,
+        origin_label: selectedOriginId ? undefined : originInput.trim() || undefined,
+        arrival_buffer_min: bufferInput,
+        travel_mode: modeInput,
+      });
+      setDetail(updated);
+      setShowTravelEdit(false);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to refresh travel estimate.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (!detail?.journey?.id) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const updated = await api.retryJourney(detail.journey.id);
+      setDetail(updated);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Retry failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRevoke = async () => {
+    if (!detail?.journey?.id) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const updated = await api.revokeJourneyConsent(detail.journey.id);
+      setDetail(updated);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to revoke consent.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="rounded-xl border border-[#E8E5DC] bg-[#FAF8F4] p-4 text-xs text-[#6B655B]">
+        Preparing your autonomous event itinerary...
+      </div>
+    );
+  }
+
+  if (!detail?.journey) {
+    return errorMsg ? (
+      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+        {errorMsg}
+      </div>
+    ) : null;
+  }
+
+  const { journey, actions = [], audit_logs = [] } = detail;
+  const hasPendingApproval = actions.some((a: any) => a.status === "PENDING_APPROVAL");
+  const hasRetryable = actions.some((a: any) =>
+    ["RETRY_PENDING", "FAILED", "REQUIRES_PERMISSION"].includes(a.status)
+  );
+
+  return (
+    <div
+      data-testid="autonomous-journey-panel"
+      className="rounded-2xl border border-[#E2DDD2] bg-white p-4 sm:p-5 space-y-4 text-xs"
+    >
+      {/* Header */}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#C85A32]">
+            Autonomous Event Journey
+          </div>
+          <h3 className="text-sm sm:text-base font-bold text-[#191817] mt-0.5">
+            {journey.status === "AWAITING_APPROVAL"
+              ? "Your booking is confirmed. STAGE has prepared your event itinerary."
+              : `${journey.event_title} (${journey.booking_code})`}
+          </h3>
+          <p className="text-[#6B655B] mt-0.5">
+            {journey.venue_address || journey.venue_name} · Recommended arrival:{" "}
+            {journey.recommended_arrival_iso
+              ? new Date(journey.recommended_arrival_iso).toLocaleString()
+              : journey.event_start_iso}
+          </p>
+        </div>
+        <span
+          data-testid="journey-status-badge"
+          className={`px-2.5 py-1 rounded-full border font-semibold text-[11px] ${
+            STATUS_BADGE[journey.status] || "bg-slate-100 text-slate-800 border-slate-200"
+          }`}
+        >
+          {journey.status.replace(/_/g, " ")}
+        </span>
+      </div>
+
+      {errorMsg && (
+        <div role="alert" className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-red-800">
+          {errorMsg}
+        </div>
+      )}
+
+      {/* Travel & Route Intelligence Summary */}
+      {(journey.maps_url || journey.travel_provenance_status) && (
+        <div
+          data-testid="journey-travel-intelligence"
+          className="rounded-xl bg-[#FAF8F4] border border-[#E8E5DC] p-3 space-y-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-[#191817]">Travel Intelligence</span>
+              <span
+                data-testid="travel-provenance-badge"
+                className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                  journey.travel_provenance_status === "LIVE"
+                    ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                    : journey.travel_provenance_status === "STALE"
+                    ? "bg-amber-100 text-amber-900 border-amber-300"
+                    : "bg-slate-100 text-slate-700 border-slate-300"
+                }`}
+              >
+                {(journey.travel_provenance_status || "UNAVAILABLE").replace(/_/g, " ")}
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              {journey.status !== "CANCELLED" && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setShowTravelEdit((v) => !v)}
+                  className="text-[#4A463F] hover:text-[#191817] underline"
+                >
+                  {showTravelEdit ? "Close" : "Configure Origin & Refresh"}
+                </button>
+              )}
+              {journey.maps_url && (
+                <a
+                  href={journey.maps_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#C85A32] font-semibold hover:underline"
+                >
+                  Open Apple Maps Route →
+                </a>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-[#4A463F]">
+            <div>
+              <span className="font-medium text-[#191817]">Origin:</span>{" "}
+              {journey.origin_label || "Not configured (destination-only route)"}
+            </div>
+            <div>
+              <span className="font-medium text-[#191817]">Destination:</span>{" "}
+              {journey.venue_address || journey.venue_name}
+            </div>
+            <div>
+              <span className="font-medium text-[#191817]">Mode & Buffer:</span>{" "}
+              {journey.travel_mode} · {journey.arrival_buffer_min}m arrival buffer
+            </div>
+            <div>
+              <span className="font-medium text-[#191817]">Road Distance & Duration:</span>{" "}
+              {journey.road_distance_km != null ? `${journey.road_distance_km} km` : "Unavailable"}
+              {journey.travel_duration_min != null ? ` · ${journey.travel_duration_min} min` : ""}
+              {journey.traffic_duration_min != null
+                ? ` (${journey.traffic_duration_min} min w/ traffic)`
+                : journey.travel_provider === "osrm" && journey.travel_duration_min != null
+                ? " (traffic unsupported by OSRM)"
+                : ""}
+            </div>
+            <div>
+              <span className="font-medium text-[#191817]">Recommended Arrival:</span>{" "}
+              {journey.recommended_arrival_iso
+                ? new Date(journey.recommended_arrival_iso).toLocaleString()
+                : "Unavailable"}
+            </div>
+            <div>
+              <span className="font-medium text-[#191817]">Recommended Departure:</span>{" "}
+              {journey.departure_iso
+                ? new Date(journey.departure_iso).toLocaleString()
+                : "Unavailable (requires live route)"}
+            </div>
+          </div>
+
+          {(journey.travel_provider || journey.travel_calculated_at || journey.travel_failure_reason) && (
+            <div className="text-[10px] text-[#6B655B] flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E8E5DC]">
+              <span>
+                Provider: {journey.travel_provider || "None"}
+                {journey.travel_calculated_at
+                  ? ` · Calculated ${new Date(journey.travel_calculated_at).toLocaleString()}`
+                  : ""}
+              </span>
+              {journey.travel_failure_reason && (
+                <span className="text-amber-800">{journey.travel_failure_reason}</span>
+              )}
+            </div>
+          )}
+
+          {showTravelEdit && journey.status !== "CANCELLED" && (
+            <div className="pt-2 border-t border-[#E8E5DC] space-y-2">
+              {origins.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-[#191817]">Saved Origins:</span>
+                  {origins.map((orig: any) => (
+                    <button
+                      key={orig.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleRefreshTravel(orig.id)}
+                      className="px-2 py-1 rounded border border-[#D6CFC2] bg-white hover:bg-[#F4F2EC] text-[11px]"
+                    >
+                      {orig.label} ({orig.origin_type})
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input
+                  type="text"
+                  value={originInput}
+                  onChange={(e) => setOriginInput(e.target.value)}
+                  placeholder="Starting address (explicitly entered)"
+                  className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-[#D6CFC2] bg-white text-[11px]"
+                />
+                <div className="flex gap-1.5">
+                  <select
+                    value={modeInput}
+                    onChange={(e) => setModeInput(e.target.value)}
+                    className="px-2 py-1.5 rounded-lg border border-[#D6CFC2] bg-white text-[11px]"
+                  >
+                    <option value="driving">Driving</option>
+                    <option value="walking">Walking</option>
+                    <option value="transit">Transit</option>
+                  </select>
+                  <select
+                    value={bufferInput}
+                    onChange={(e) => setBufferInput(Number(e.target.value))}
+                    className="px-2 py-1.5 rounded-lg border border-[#D6CFC2] bg-white text-[11px]"
+                  >
+                    <option value={15}>15m</option>
+                    <option value={30}>30m</option>
+                    <option value={45}>45m</option>
+                    <option value={60}>60m</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-1.5 text-[11px] text-[#4A463F]">
+                  <input
+                    type="checkbox"
+                    checked={saveOriginConsent}
+                    onChange={(e) => setSaveOriginConsent(e.target.checked)}
+                  />
+                  I consent to save this starting address for my travel estimates
+                </label>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => handleRefreshTravel()}
+                  className="px-3 py-1.5 rounded-lg bg-[#191817] hover:bg-[#C85A32] text-white font-semibold text-[11px] disabled:opacity-40"
+                >
+                  Refresh Travel Estimate
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Proposed / Executed Actions */}
+      <div className="space-y-2">
+        <div className="font-bold uppercase tracking-wider text-[11px] text-[#6B655B]">
+          Coordinated Application Actions ({actions.length})
+        </div>
+        <div className="divide-y divide-[#E8E5DC] rounded-xl border border-[#E8E5DC] bg-[#FAF8F4]/50">
+          {actions.map((act: any) => {
+            const isChecked = selectedIds.includes(act.id);
+            const canToggle = act.status === "PENDING_APPROVAL";
+            return (
+              <div key={act.id} className="p-3 flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  {showCustomise && canToggle && (
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={() =>
+                        setSelectedIds((prev) =>
+                          prev.includes(act.id)
+                            ? prev.filter((id) => id !== act.id)
+                            : [...prev, act.id]
+                        )
+                      }
+                      className="mt-0.5"
+                    />
+                  )}
+                  <div>
+                    <div className="font-semibold text-[#191817]">
+                      {APP_LABEL[act.target_app] || act.target_app} — {act.title}
+                    </div>
+                    <div className="text-[#6B655B] mt-0.5">{act.preview_summary}</div>
+                    <div className="flex flex-wrap gap-1.5 mt-1 text-[10px]">
+                      {act.requires_os_permission && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                          OS Permission Required
+                        </span>
+                      )}
+                      {act.requires_external_email && (
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800">
+                          External Email
+                        </span>
+                      )}
+                      {act.requires_location && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                          Uses Authorised Location
+                        </span>
+                      )}
+                      {act.external_object_id && (
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-[#D6CFC2] font-mono text-[#4A463F]">
+                          ID: {act.external_object_id}
+                        </span>
+                      )}
+                    </div>
+                    {act.error_message && (
+                      <div className="text-red-700 mt-1 text-[11px]">{act.error_message}</div>
+                    )}
+                  </div>
+                </div>
+                <span
+                  className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold shrink-0 ${
+                    STATUS_BADGE[act.status] || "bg-slate-100 text-slate-700 border-slate-200"
+                  }`}
+                >
+                  {act.status.replace(/_/g, " ")}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Consolidated Approval & Recovery Controls */}
+      <div className="flex flex-wrap items-center gap-2">
+        {hasPendingApproval && journey.status !== "CANCELLED" && (
+          <>
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="journey-approve-all-btn"
+              onClick={() => handleDecision("approved_all")}
+              className="px-4 py-2 rounded-lg bg-[#191817] hover:bg-[#C85A32] text-white font-semibold disabled:opacity-40"
+            >
+              Approve All & Execute
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                if (showCustomise) {
+                  handleDecision("approved_selected");
+                } else {
+                  setShowCustomise(true);
+                }
+              }}
+              className="px-3 py-2 rounded-lg border border-[#D6CFC2] bg-white hover:bg-[#F4F2EC] font-medium"
+            >
+              {showCustomise ? `Approve Selected (${selectedIds.length})` : "Customise Selected"}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleDecision("deferred")}
+              className="px-3 py-2 rounded-lg text-[#6B655B] hover:text-[#191817]"
+            >
+              Not Now
+            </button>
+          </>
+        )}
+
+        {hasRetryable && journey.status !== "CANCELLED" && (
+          <button
+            type="button"
+            disabled={busy}
+            data-testid="journey-retry-btn"
+            onClick={handleRetry}
+            className="px-3.5 py-2 rounded-lg bg-[#C85A32] hover:bg-[#B24D28] text-white font-semibold disabled:opacity-40"
+          >
+            Retry Pending / Failed Actions
+          </button>
+        )}
+
+        {journey.status !== "CANCELLED" && !hasPendingApproval && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleRevoke}
+            className="px-3 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 ml-auto"
+          >
+            Revoke Consent
+          </button>
+        )}
+      </div>
+
+      {/* Audit Timeline */}
+      {!compact && audit_logs.length > 0 && (
+        <div className="space-y-1.5 pt-2 border-t border-[#E8E5DC]">
+          <div className="font-bold uppercase tracking-wider text-[11px] text-[#6B655B]">
+            Coordination Audit Timeline
+          </div>
+          <ul className="space-y-1 text-[11px] text-[#4A463F]">
+            {audit_logs.map((log: any) => (
+              <li key={log.id} className="flex items-start justify-between gap-2">
+                <span>
+                  <span className="font-mono text-[#8E897F]">[{log.actor}]</span> {log.message}
+                </span>
+                <span className="text-[#8E897F] shrink-0">
+                  {log.created_at ? new Date(log.created_at).toLocaleTimeString() : ""}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -15,6 +15,7 @@ import { Badge } from "./Badge";
 import { PerformanceEvent, StageVenue, SocialCause, VenueViewHold } from "@/types";
 import { api } from "@/services/api";
 import { VenueViewAudienceViewer } from "@/components/venueview/VenueViewAudienceViewer";
+import { AutonomousJourneyPanel } from "@/components/journeys/AutonomousJourneyPanel";
 import { useStageStore } from "@/context/StageStoreContext";
 import {
   AttendeeDraft,
@@ -88,6 +89,8 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
   const [activeVenueHold, setActiveVenueHold] = useState<VenueViewHold | null>(null);
   const [heldSeatLabels, setHeldSeatLabels] = useState<string[]>([]);
   const [hasVenueLayout, setHasVenueLayout] = useState(false);
+  const [venueViewerError, setVenueViewerError] = useState<string | null>(null);
+  const [venueViewerRetryKey, setVenueViewerRetryKey] = useState(0);
 
   const payloadId = payload?.data ? (payload.data as { id?: string }).id : undefined;
   const payloadType = payload?.type;
@@ -109,11 +112,13 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
     setActiveVenueHold(null);
     setHeldSeatLabels([]);
     setHasVenueLayout(false);
+    setVenueViewerError(null);
 
     if (payloadType === "event" && payloadId) {
       api
         .getEventVenueViewer(payloadId)
         .then((v) => {
+          setVenueViewerError(null);
           if (v?.has_venue_layout) {
             setHasVenueLayout(true);
             setBookingStep("seat_selection");
@@ -122,12 +127,14 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
             setBookingStep("attendees");
           }
         })
-        .catch(() => {
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : "Unable to load VenueView seat map from the backend.";
+          setVenueViewerError(msg);
           setHasVenueLayout(false);
-          setBookingStep("attendees");
+          setBookingStep("seat_selection");
         });
     }
-  }, [payloadType, payloadId]);
+  }, [payloadType, payloadId, venueViewerRetryKey]);
 
   const handleTicketCountChange = (nextCount: number) => {
     setTicketCount(nextCount);
@@ -574,7 +581,9 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
       <div
         className={`relative w-full ${
           bookingStep === "seat_selection"
-            ? "max-w-[min(100vw-1.5rem,58rem)]"
+            ? "max-w-[min(100vw-1.5rem,72rem)]"
+            : resultData && payload?.type === "event"
+            ? "max-w-[min(100vw-1.5rem,46rem)]"
             : "max-w-[min(100vw-1.5rem,34rem)]"
         } max-h-[90dvh] overflow-y-auto bg-[#FAFAF7] rounded-3xl border border-[#E8E5DC] shadow-2xl p-4 sm:p-7 z-10 transition-all my-4 text-[#191817]`}
       >
@@ -621,6 +630,18 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
             <div className="p-3 bg-[#FAF4EB] border border-[#ECD9BA] rounded-xl text-xs text-[#A66E2E] mb-6 leading-relaxed text-left">
               <strong>Notice:</strong> {resultData.note}
             </div>
+
+            {payload?.type === "event" &&
+              (() => {
+                const refCode = resultData.details.find((d) =>
+                  String(d.value || "").startsWith("STG-")
+                )?.value;
+                return refCode ? (
+                  <div className="text-left mb-6">
+                    <AutonomousJourneyPanel bookingId={String(refCode)} compact />
+                  </div>
+                ) : null;
+              })()}
 
             <button
               onClick={onClose}
@@ -752,19 +773,42 @@ export function ReservationModal({ payload, onClose }: ReservationModalProps) {
 
                 {bookingStep === "seat_selection" && (
                   <div className="space-y-3">
-                    <VenueViewAudienceViewer
-                      eventId={payload.data.id}
-                      onNoLayoutFallback={() => {
-                        setHasVenueLayout(false);
-                        setBookingStep("attendees");
-                      }}
-                      onHoldConfirmedForCheckout={(hold, labels) => {
-                        setActiveVenueHold(hold);
-                        setHeldSeatLabels(labels);
-                        handleTicketCountChange(hold.quantity);
-                        setBookingStep("attendees");
-                      }}
-                    />
+                    {venueViewerError ? (
+                      <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-2">
+                        <div className="font-semibold">Unable to load interactive VenueView seat map</div>
+                        <p>{venueViewerError}</p>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setVenueViewerRetryKey((k) => k + 1)}
+                            className="px-3 py-1.5 rounded-lg bg-[#191817] text-white font-medium"
+                          >
+                            Retry VenueView
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setBookingStep("attendees")}
+                            className="px-3 py-1.5 rounded-lg border border-red-300 bg-white text-red-900 font-medium"
+                          >
+                            Continue without Seat Map
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <VenueViewAudienceViewer
+                        eventId={payload.data.id}
+                        onNoLayoutFallback={() => {
+                          setHasVenueLayout(false);
+                          setBookingStep("attendees");
+                        }}
+                        onHoldConfirmedForCheckout={(hold, labels) => {
+                          setActiveVenueHold(hold);
+                          setHeldSeatLabels(labels);
+                          handleTicketCountChange(hold.quantity);
+                          setBookingStep("attendees");
+                        }}
+                      />
+                    )}
                   </div>
                 )}
 

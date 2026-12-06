@@ -45,6 +45,11 @@ from app.repositories.performer_profiles import PerformerProfilesRepository
 from app.repositories.stage_venues import StageVenuesRepository
 from app.repositories.user_reminders import UserRemindersRepository
 from app.repositories.users import UserRecord, UserRepository
+from app.schemas.agentic_execution import (
+    StepExecutionContext,
+    UpstreamStepReference,
+    validate_step_output,
+)
 from app.services.pg_agentic_policy import PolicyEngineService
 from app.services.pg_comms_engine import AutonomousCommsService, EmailProviderProtocol
 from app.services.pg_scheduling_engine import AutonomousSchedulingService, UcgDispatcher
@@ -483,7 +488,7 @@ class AgenticOrchestratorService:
 
             planning_prompt = (
                 "You are STAGE Orchestrator. Coordinate specialist agents "
-                "(stage_match, civic_assist, impact_flow, local_operator) to decompose this objective "
+                "(stage_match, civic_assist, impact_flow, local_operator, communications) to decompose this objective "
                 "into a JSON array of steps. Allowed tool_name values: "
                 + ", ".join(sorted(_ALLOWED_TOOLS))
                 + ". Allowed action_category values: "
@@ -737,21 +742,57 @@ class AgenticOrchestratorService:
             steps = await self.repo.list_steps(task.id)
             step_map = {s.id: s for s in steps}
 
-            # Promote PENDING steps whose dependencies are all COMPLETED/SKIPPED
-            for st in steps:
-                if st.status == "PENDING":
-                    deps_done = all(
-                        step_map[d].status in ("COMPLETED", "SKIPPED")
-                        for d in st.depends_on_step_ids
-                        if d in step_map
-                    )
-                    if deps_done:
+            # Propagate dependency outcomes across multi-level chains:
+            # - Only COMPLETED satisfies depends_on_step_ids
+            # - SKIPPED, FAILED, or CANCELLED prerequisites block dependent PENDING steps
+            changed = True
+            while changed:
+                changed = False
+                steps = await self.repo.list_steps(task.id)
+                step_map = {s.id: s for s in steps}
+                for st in steps:
+                    if st.status != "PENDING":
+                        continue
+                    dep_records = [step_map[d] for d in st.depends_on_step_ids if d in step_map]
+                    blocked_deps = [
+                        d for d in dep_records if d.status in ("SKIPPED", "FAILED", "CANCELLED")
+                    ]
+                    if blocked_deps:
+                        reasons = ", ".join(f"Step {d.step_order} ({d.status})" for d in blocked_deps)
+                        err_msg = f"Blocked: prerequisite step(s) did not complete ({reasons})."
+                        await self.repo.update_step(
+                            step_id=st.id,
+                            status="CANCELLED",
+                            error_message=err_msg,
+                            output_payload={
+                                "blocked_by_step_ids": [d.id for d in blocked_deps],
+                                "blocked_reasons": [d.status for d in blocked_deps],
+                            },
+                        )
+                        await self.repo.append_audit_log(
+                            task_id=task.id,
+                            step_id=st.id,
+                            actor_id="stage_orchestrator",
+                            actor_type="orchestrator",
+                            event_type="step.blocked_by_dependency",
+                            previous_status="PENDING",
+                            new_status="CANCELLED",
+                            message=err_msg,
+                        )
+                        changed = True
+                    elif all(d.status == "COMPLETED" for d in dep_records):
                         await self.repo.update_step(step_id=st.id, status="READY")
+                        changed = True
 
             steps = await self.repo.list_steps(task.id)
             ready_steps = [s for s in steps if s.status == "READY"]
             awaiting_steps = [s for s in steps if s.status == "AWAITING_APPROVAL"]
             failed_steps = [s for s in steps if s.status == "FAILED"]
+            blocked_steps = [
+                s
+                for s in steps
+                if s.status == "CANCELLED" and (s.output_payload or {}).get("blocked_by_step_ids")
+            ]
 
             if not ready_steps:
                 if awaiting_steps:
@@ -766,6 +807,27 @@ class AgenticOrchestratorService:
                         task_id=task.id,
                         new_status="FAILED",
                         error_message=failed_steps[0].error_message or "One or more steps failed.",
+                    )
+                    return task
+                if blocked_steps:
+                    summary = (
+                        f"Halted with {len(blocked_steps)} blocked/cancelled dependent step(s); "
+                        f"{sum(1 for s in steps if s.status == 'COMPLETED')}/{len(steps)} completed."
+                    )
+                    task = await self.repo.transition_task(
+                        task_id=task.id,
+                        new_status="REQUIRES_INPUT",
+                        result_summary=summary,
+                        error_message=blocked_steps[0].error_message or "Dependent step blocked.",
+                    )
+                    await self.repo.append_audit_log(
+                        task_id=task.id,
+                        actor_id="stage_orchestrator",
+                        actor_type="orchestrator",
+                        event_type="task.blocked_dependencies",
+                        previous_status="RUNNING",
+                        new_status="REQUIRES_INPUT",
+                        message=summary,
                     )
                     return task
                 # All steps completed or skipped -> VERIFYING -> COMPLETED
@@ -913,14 +975,24 @@ class AgenticOrchestratorService:
                 message=f"Executing tool '{step.tool_name}' via {step.specialist_agent}.",
             )
             try:
+                upstream_context = await self._build_step_execution_context(task=task, step=step)
                 output = await asyncio.wait_for(
-                    self._execute_step_tool(task=task, step=step, steps_so_far=steps),
+                    self._execute_step_tool(
+                        task=task,
+                        step=step,
+                        steps_so_far=steps,
+                        upstream_context=upstream_context,
+                    ),
                     timeout=20.0,
                 )
+                val_res = validate_step_output(step.tool_name, output)
+                if not val_res.valid:
+                    raise ValueError(val_res.error_message or "Step output failed contract validation.")
+                normalized_output = val_res.normalized_output
                 await self.repo.update_step(
                     step_id=step.id,
                     status="COMPLETED",
-                    output_payload=output,
+                    output_payload=normalized_output,
                 )
                 await self.repo.append_audit_log(
                     task_id=task.id,
@@ -931,7 +1003,11 @@ class AgenticOrchestratorService:
                     previous_status="RUNNING",
                     new_status="COMPLETED",
                     message=f"Step '{step.title}' completed.",
-                    metadata_json={"tool": step.tool_name, "has_gaps": bool(output.get("integration_gaps"))},
+                    metadata_json={
+                        "tool": step.tool_name,
+                        "has_gaps": bool(normalized_output.get("integration_gaps")),
+                        "upstream_steps_used": [u.step_id for u in upstream_context.upstream_steps],
+                    },
                 )
             except Exception as exc:
                 next_retry = step.retry_count + 1
@@ -975,15 +1051,145 @@ class AgenticOrchestratorService:
     # Specialist Tool Execution (PostgreSQL + Reused ADK Tool Functions)
     # ------------------------------------------------------------------
 
+    async def _build_step_execution_context(
+        self,
+        *,
+        task: AgenticTaskRecord,
+        step: AgenticStepRecord,
+    ) -> StepExecutionContext:
+        """Build durable, validated cross-step execution context from persisted PostgreSQL records."""
+        persisted_steps = await self.repo.list_steps(task.id)
+        dep_ids = set(step.depends_on_step_ids or [])
+        city = str(step.input_payload.get("city") or _extract_city(task.objective) or "Chennai")
+
+        upstream_refs: List[UpstreamStepReference] = []
+        excluded_ids: List[str] = []
+
+        selected_venue_id: Optional[str] = None
+        selected_venue_name: Optional[str] = None
+        selected_venue_capacity: Optional[int] = None
+        discovered_performers: List[Dict[str, Any]] = []
+        civic_case_id: Optional[str] = None
+        civic_checklist_summary: List[str] = []
+        verified_cause_titles: List[str] = []
+        schedule_id: Optional[str] = None
+        anchor_at: Optional[str] = None
+        local_device_connected: Optional[bool] = None
+
+        for st in persisted_steps:
+            if st.task_id != task.id:
+                continue
+            if st.id not in dep_ids:
+                continue
+            if st.status != "COMPLETED" or st.output_payload is None:
+                excluded_ids.append(st.id)
+                continue
+            val = validate_step_output(st.tool_name, st.output_payload, stamp_version=False)
+            if not val.valid:
+                excluded_ids.append(st.id)
+                continue
+
+            out = val.normalized_output
+            upstream_refs.append(
+                UpstreamStepReference(
+                    step_id=st.id,
+                    step_order=st.step_order,
+                    title=st.title,
+                    specialist_agent=st.specialist_agent,
+                    tool_name=st.tool_name or "",
+                    completed_at=st.completed_at,
+                    output=out,
+                )
+            )
+
+            if st.tool_name == "pg_discover_performers_and_venues":
+                venues = out.get("venues") or []
+                if isinstance(venues, list) and venues and isinstance(venues[0], dict):
+                    top_v = venues[0]
+                    if top_v.get("id"):
+                        selected_venue_id = str(top_v["id"])
+                    if top_v.get("name"):
+                        selected_venue_name = str(top_v["name"])
+                    cap = top_v.get("seated_capacity")
+                    if isinstance(cap, int) and cap >= 0:
+                        selected_venue_capacity = cap
+                perfs = out.get("performers") or []
+                if isinstance(perfs, list):
+                    discovered_performers = [p for p in perfs if isinstance(p, dict)]
+
+            elif st.tool_name == "civic_research_and_checklist":
+                if out.get("civic_case_id"):
+                    civic_case_id = str(out["civic_case_id"])
+                cl = (out.get("checklist") or {}).get("checklist") or []
+                if isinstance(cl, list):
+                    civic_checklist_summary = [
+                        str(item.get("step"))
+                        for item in cl
+                        if isinstance(item, dict) and item.get("step")
+                    ]
+
+            elif st.tool_name == "pg_evaluate_causes_and_allocation":
+                causes = out.get("verified_causes") or []
+                if isinstance(causes, list):
+                    verified_cause_titles = [
+                        str(c.get("title"))
+                        for c in causes
+                        if isinstance(c, dict) and c.get("title")
+                    ]
+
+            elif st.tool_name == "pg_build_and_sync_schedule":
+                if out.get("schedule_id"):
+                    schedule_id = str(out["schedule_id"])
+                if out.get("anchor_at"):
+                    anchor_at = str(out["anchor_at"])
+
+            elif st.tool_name == "ucg_inspect_workspace":
+                dev = out.get("device_status") or {}
+                if isinstance(dev, dict) and "connected" in dev:
+                    local_device_connected = bool(dev.get("connected"))
+
+        raw_att = step.input_payload.get("expected_attendance")
+        if raw_att is None:
+            raw_att = (task.context_json or {}).get("expected_attendance")
+        expected_attendance: Optional[int] = None
+        if isinstance(raw_att, int) and not isinstance(raw_att, bool) and raw_att >= 1:
+            expected_attendance = raw_att
+        elif selected_venue_capacity is not None and selected_venue_capacity >= 1:
+            expected_attendance = selected_venue_capacity
+
+        return StepExecutionContext(
+            task_id=task.id,
+            user_id=task.user_id,
+            step_id=step.id,
+            step_order=step.step_order,
+            city=city,
+            upstream_steps=upstream_refs,
+            excluded_dependency_ids=excluded_ids,
+            selected_venue_id=selected_venue_id,
+            selected_venue_name=selected_venue_name,
+            selected_venue_capacity=selected_venue_capacity,
+            discovered_performers=discovered_performers,
+            expected_attendance=expected_attendance,
+            civic_case_id=civic_case_id,
+            civic_checklist_summary=civic_checklist_summary,
+            verified_cause_titles=verified_cause_titles,
+            schedule_id=schedule_id,
+            anchor_at=anchor_at,
+            local_device_connected=local_device_connected,
+        )
+
     async def _execute_step_tool(
         self,
         *,
         task: AgenticTaskRecord,
         step: AgenticStepRecord,
         steps_so_far: List[AgenticStepRecord],
+        upstream_context: Optional[StepExecutionContext] = None,
     ) -> Dict[str, Any]:
+        if upstream_context is None:
+            upstream_context = await self._build_step_execution_context(task=task, step=step)
         tool = step.tool_name
-        city = str(step.input_payload.get("city") or _extract_city(task.objective) or "Chennai")
+        city = upstream_context.city
 
         if tool == "pg_discover_performers_and_venues":
             expected_att = int(step.input_payload.get("expected_attendance") or 100)
@@ -1038,6 +1244,19 @@ class AgenticOrchestratorService:
 
         if tool == "civic_research_and_checklist":
             v_type = str(step.input_payload.get("venue_type") or "Acoustic Hall")
+            missing_fields: List[str] = []
+            resolved_venue_name = upstream_context.selected_venue_name or (
+                str(step.input_payload["venue_name"]) if step.input_payload.get("venue_name") else None
+            )
+            if not resolved_venue_name:
+                missing_fields.append("selected_venue_name")
+            checklist_venue_label = resolved_venue_name or "Unspecified Venue (Organiser Confirmation Required)"
+
+            resolved_audience = upstream_context.expected_attendance
+            if resolved_audience is None:
+                missing_fields.append("expected_attendance")
+            checklist_audience = resolved_audience if resolved_audience is not None else 0
+
             classification = classify_venue(venue_type=v_type, is_public_space=False)
             rag = retrieve_civic_guidance_rag(
                 query=f"{city} fundraising performance sound curfew and municipal permissions",
@@ -1045,9 +1264,9 @@ class AgenticOrchestratorService:
                 max_evidence_items=3,
             )
             checklist = generate_permission_checklist(
-                venue_name=f"Selected {city} Venue",
+                venue_name=checklist_venue_label,
                 venue_type=v_type,
-                expected_audience=100,
+                expected_audience=checklist_audience,
                 uses_amplified_sound=True,
             )
             civic_case_id: Optional[str] = None
@@ -1071,6 +1290,9 @@ class AgenticOrchestratorService:
                 "classification": classification,
                 "rag_evidence": rag,
                 "checklist": checklist,
+                "resolved_venue_name": resolved_venue_name,
+                "resolved_expected_audience": resolved_audience,
+                "missing_upstream_fields": missing_fields,
                 "disclaimer": "Corpus guidance is demonstration-only; authority clearance requires human submission.",
             }
 
@@ -1088,7 +1310,7 @@ class AgenticOrchestratorService:
                 or keyword in c.description.lower()
             ]
             target_causes = matched or causes
-            expected_att = int(step.input_payload.get("expected_attendance") or 100)
+            expected_att = upstream_context.expected_attendance or int(step.input_payload.get("expected_attendance") or 100)
             projected_gross = f"{expected_att * 500}.00"
             m1_sample = PostgresFinancialWorkflowService.preview_model1_allocation(
                 gross_amount=projected_gross,
@@ -1256,6 +1478,16 @@ class AgenticOrchestratorService:
                 raise RuntimeError(f"User '{task.user_id}' not found for communications.")
             comms = AutonomousCommsService(self.session, provider=self._email_provider)
             contacts = await comms.discover_verified_contacts(user_id=task.user_id, city=city)
+            venue_context_line = (
+                f"\nTarget Venue: {upstream_context.selected_venue_name}"
+                if upstream_context.selected_venue_name
+                else ""
+            )
+            civic_ref_line = (
+                f"\nCivic Case Reference: {upstream_context.civic_case_id}"
+                if upstream_context.civic_case_id
+                else ""
+            )
             drafts = []
             for idx, c in enumerate(contacts[:3], start=1):
                 draft = await comms.prepare_draft(
@@ -1266,7 +1498,8 @@ class AgenticOrchestratorService:
                     subject=f"STAGE Collaboration & Event Enquiry ({city}) — {c.name}",
                     body_text=(
                         f"Hello {c.name},\n\n"
-                        f"We are organising a verified STAGE social-impact event in {city}: {task.objective[:180]}.\n"
+                        f"We are organising a verified STAGE social-impact event in {city}: {task.objective[:180]}."
+                        f"{venue_context_line}\n"
                         "Please let us know your availability and requirements.\n\nWarm regards,\nSTAGE Organiser"
                     ),
                     task_id=task.id,
@@ -1283,7 +1516,8 @@ class AgenticOrchestratorService:
                 recipient_email=task.context_json.get("civic_authority_email"),
                 subject=f"Permission Enquiry: Cultural Fundraising Event in {city}",
                 body_text=(
-                    f"Respected Sir/Madam,\n\nWe are planning a cultural fundraising event in {city}. "
+                    f"Respected Sir/Madam,\n\nWe are planning a cultural fundraising event in {city}."
+                    f"{venue_context_line}{civic_ref_line}\n"
                     "Kindly advise on the formal sound & venue permission enquiry requirements.\n\n"
                     "Note: This is an enquiry draft; formal submission requires organiser review."
                 ),
@@ -1315,12 +1549,13 @@ class AgenticOrchestratorService:
                 user_id=task.user_id, task_id=task.id
             )
             dispatched = []
+            skipped_unapproved = 0
             for m in msgs:
-                if m.direction == "OUTBOUND" and m.status in ("APPROVED", "AWAITING_APPROVAL", "DRAFTED"):
+                if m.direction == "OUTBOUND" and m.status == "APPROVED":
                     res_m = await comms.dispatch_message(
                         message_id=m.id,
                         current_user=user_rec,
-                        auto_approved_by_step=True,
+                        auto_approved_by_step=False,
                     )
                     dispatched.append(
                         {
@@ -1330,24 +1565,39 @@ class AgenticOrchestratorService:
                             "last_error": res_m.last_error,
                         }
                     )
+                elif m.direction == "OUTBOUND" and m.status in ("AWAITING_APPROVAL", "DRAFTED"):
+                    skipped_unapproved += 1
             return {
                 "dispatched_count": len([d for d in dispatched if d["status"] == "SENT"]),
                 "failed_count": len([d for d in dispatched if d["status"] == "FAILED"]),
+                "skipped_unapproved_count": skipped_unapproved,
                 "results": dispatched,
             }
 
         if tool == "draft_outreach_and_submissions":
+            missing_fields: List[str] = []
+            resolved_venue_name = upstream_context.selected_venue_name or (
+                str(step.input_payload["venue_name"]) if step.input_payload.get("venue_name") else None
+            )
+            if not resolved_venue_name:
+                missing_fields.append("selected_venue_name")
+            resolved_audience = upstream_context.expected_attendance
+            if resolved_audience is None:
+                missing_fields.append("expected_attendance")
             draft = draft_permission_letter(
                 applicant_name="Authenticated Organiser",
                 event_title=task.title,
-                venue_name=f"Selected {city} Venue",
+                venue_name=resolved_venue_name or "Unspecified Venue (Organiser Confirmation Required)",
                 event_date=(datetime.now(timezone.utc) + timedelta(days=21)).strftime("%Y-%m-%d"),
-                expected_audience=100,
+                expected_audience=resolved_audience if resolved_audience is not None else 0,
                 art_form="Music",
             )
             return {
                 "draft_status": "DRAFT_APPROVED_FOR_MANUAL_DISPATCH",
                 "letter_draft": draft,
+                "resolved_venue_name": resolved_venue_name,
+                "resolved_expected_audience": resolved_audience,
+                "missing_upstream_fields": missing_fields,
                 "integration_gaps": [
                     "External email/municipal submission gateway is not connected; "
                     "draft prepared for manual review and dispatch."
@@ -1476,11 +1726,42 @@ class AgenticOrchestratorService:
         if decided is None:
             raise HTTPException(status_code=409, detail="Approval was already decided.")
 
-        await self.repo.update_step(
-            step_id=approval.step_id,
-            status="READY" if approved else "SKIPPED",
-            output_payload=None if approved else {"decision": "rejected_by_user", "note": decision_note},
-        )
+        # Propagate explicit approval/rejection to linked communication draft if present
+        linked_msg_id = (approval.proposed_payload or {}).get("message_id")
+        if linked_msg_id:
+            from app.repositories.agentic_comms import AgenticCommsRepository
+            comms_repo = AgenticCommsRepository(self.session)
+            await comms_repo.update_message(
+                message_id=str(linked_msg_id),
+                status="APPROVED" if approved else "REJECTED",
+            )
+            # Draft approvals belong to the draft-preparation step, which is already
+            # completed; do not reset it to READY/SKIPPED. If the dispatch step has
+            # already completed (e.g. user approved dispatch before this draft),
+            # dispatch only this newly-approved message now.
+            if approved:
+                steps_for_task = await self.repo.list_steps(approval.task_id)
+                dispatch_done = any(
+                    st.tool_name == "pg_dispatch_approved_communications" and st.status == "COMPLETED"
+                    for st in steps_for_task
+                )
+                if dispatch_done:
+                    task_rec = await self.repo.get_task(approval.task_id)
+                    if task_rec is not None:
+                        user_rec = await UserRepository(self.session).get_by_id(task_rec.user_id)
+                        if user_rec is not None:
+                            comms = AutonomousCommsService(self.session, provider=self._email_provider)
+                            await comms.dispatch_message(
+                                message_id=str(linked_msg_id),
+                                current_user=user_rec,
+                                auto_approved_by_step=False,
+                            )
+        else:
+            await self.repo.update_step(
+                step_id=approval.step_id,
+                status="READY" if approved else "SKIPPED",
+                output_payload=None if approved else {"decision": "rejected_by_user", "note": decision_note},
+            )
         await self.repo.append_audit_log(
             task_id=approval.task_id,
             step_id=approval.step_id,

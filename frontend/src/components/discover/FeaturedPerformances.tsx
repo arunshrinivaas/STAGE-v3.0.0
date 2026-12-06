@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useState, useMemo } from "react";
-import Image from "next/image";
+import { EventThumbnail } from "@/components/ui/EventThumbnail";
+import { validateEventImageUrl } from "@/lib/eventMedia";
 import {
   CalendarIcon,
   MapPinIcon,
@@ -147,14 +148,13 @@ export function FeaturedPerformances({
                 <div>
                   {/* Performance Photograph Container */}
                   <div className="relative aspect-[16/10] overflow-hidden bg-[#191817]">
-                    <Image
+                    <EventThumbnail
                       src={event.imageUrl}
-                      alt={event.title}
-                      fill
-                      className="object-cover transition-transform duration-500 group-hover:scale-105"
-                      sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+                      title={event.title}
+                      artForm={event.subGenre || event.artForm}
+                      imgClassName="transition-transform duration-500 group-hover:scale-105"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent pointer-events-none" />
 
                     {/* Top Badges */}
                     <div className="absolute top-3 left-3 flex items-center gap-1.5 flex-wrap">
@@ -205,13 +205,17 @@ export function FeaturedPerformances({
                   <div className="p-5 sm:p-6 space-y-3.5">
                     {/* Performer Micro-Bar */}
                     <div className="flex items-center gap-2.5">
-                      <div className="relative w-7 h-7 rounded-full overflow-hidden bg-[#E8E5DC] shrink-0 border border-[#D5D1C6]">
-                        <Image
-                          src={event.performer.avatarUrl}
-                          alt={event.performer.name}
-                          fill
-                          className="object-cover"
-                        />
+                      <div className="relative w-7 h-7 rounded-full overflow-hidden bg-[#E8E5DC] shrink-0 border border-[#D5D1C6] flex items-center justify-center text-[11px] font-bold text-[#4A463F]">
+                        {validateEventImageUrl(event.performer.avatarUrl).isValid ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={validateEventImageUrl(event.performer.avatarUrl).resolvedUrl || ""}
+                            alt={event.performer.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <span>{(event.performer.name || "S").charAt(0).toUpperCase()}</span>
+                        )}
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-semibold text-[#191817] truncate">

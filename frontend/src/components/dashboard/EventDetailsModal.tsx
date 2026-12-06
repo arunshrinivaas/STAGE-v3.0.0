@@ -2,8 +2,8 @@
 
 import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import Image from "next/image";
 import Link from "next/link";
+import { EventThumbnail } from "@/components/ui/EventThumbnail";
 import {
   XIcon,
   CalendarIcon,
@@ -283,13 +283,12 @@ export function EventDetailsModal({
 
           {/* Event Image */}
           <div className="relative aspect-[16/8] rounded-2xl overflow-hidden bg-[#191817] shadow-inner">
-            <Image
+            <EventThumbnail
               src={event.imageUrl}
-              alt={event.title}
-              fill
-              className="object-cover"
+              title={event.title}
+              artForm={event.subGenre || event.artForm}
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent pointer-events-none" />
             <div className="absolute bottom-3 left-3 text-white text-xs flex items-center gap-2">
               <span className="bg-black/60 px-2.5 py-1 rounded-full backdrop-blur-xs font-mono">
                 {event.seats.priceLabel}
@@ -419,7 +418,7 @@ export function EventDetailsModal({
                 onClick={onClose}
                 className="px-4 py-2 rounded-full border border-[#D6CFC2] bg-white text-[#191817] hover:bg-[#F4F2EC] text-xs font-medium transition-colors"
               >
-                Select Seats / Venue Map
+                Explore 3D Venue &amp; Select Seats
               </Link>
               {onReservePass && (
                 <button

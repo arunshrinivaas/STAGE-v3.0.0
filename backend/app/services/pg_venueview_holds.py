@@ -232,6 +232,32 @@ class VenueViewHoldService:
         seats = await self.repo.list_seats(layout_id)
         features = await self.repo.list_spatial_features(layout_id)
         assets = await self.repo.list_assets(layout_id)
+        sightlines = await self.repo.list_sightlines(layout_id)
+        venue_row = (
+            await self.session.execute(
+                text(
+                    """
+                    SELECT id, name, venue_type, city, address
+                    FROM stage_venues
+                    WHERE id = :vid
+                    """
+                ),
+                {"vid": layout.venue_id},
+            )
+        ).mappings().first()
+        v_type_str = str(venue_row["venue_type"]) if venue_row and venue_row.get("venue_type") else ""
+        is_outdoor = any(
+            kw in v_type_str.lower()
+            for kw in ("park", "garden", "amphitheatre", "amphitheater", "outdoor", "open-air", "open air", "lawn", "courtyard", "plaza")
+        )
+        venue_meta = {
+            "venue_id": layout.venue_id,
+            "venue_name": venue_row["name"] if venue_row else event.venue_name,
+            "venue_type": v_type_str or None,
+            "city": venue_row["city"] if venue_row else event.city,
+            "address": venue_row["address"] if venue_row else None,
+            "is_outdoor": is_outdoor,
+        }
         inv_sections = await self.repo.list_event_inventory_sections(event_id)
         inv_seats = await self.repo.list_event_seat_inventory(event_id)
 
@@ -307,6 +333,8 @@ class VenueViewHoldService:
             "rows": rows,
             "seats": seats,
             "spatial_features": features,
+            "sightlines": sightlines,
+            "venue_meta": venue_meta,
             "section_inventory": enriched_sec_inv,
             "seat_inventory": enriched_seat_inv,
             "my_holds": my_holds,

@@ -7,6 +7,7 @@ import { api } from "@/services/api";
 import { useStageStore } from "@/context/StageStoreContext";
 import { AudienceBooking, DigitalPassItem, PerformanceEvent, VenueViewHold } from "@/types";
 import { VenueViewAudienceViewer } from "@/components/venueview/VenueViewAudienceViewer";
+import { AutonomousJourneyPanel } from "@/components/journeys/AutonomousJourneyPanel";
 
 export default function AudienceEventSeatSelectionPage() {
   const params = useParams<{ id: string }>();
@@ -112,6 +113,7 @@ export default function AudienceEventSeatSelectionPage() {
       </div>
 
       {confirmedResult ? (
+        <>
         <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-6 space-y-3">
           <h2 className="text-lg font-bold text-emerald-900">
             Reservation Confirmed — {confirmedResult.booking.bookingCode}
@@ -134,11 +136,17 @@ export default function AudienceEventSeatSelectionPage() {
             View My Passes
           </Link>
         </div>
+        <div className="mt-4">
+          <AutonomousJourneyPanel bookingId={confirmedResult.booking.id} />
+        </div>
+        </>
       ) : (
         <>
           {hasVenueLayout && (
             <section className="bg-white border border-[#E8E5DC] rounded-xl p-4 space-y-3">
-              <h2 className="text-sm font-bold text-[#191817]">Interactive 2D Venue Map & Seat Selection</h2>
+              <h2 className="text-sm font-bold text-[#191817]">
+                Interactive VenueView — 2D Map, 3D Auditorium Twin &amp; Seat Explorer
+              </h2>
               <VenueViewAudienceViewer
                 eventId={eventId}
                 onNoLayoutFallback={() => setHasVenueLayout(false)}

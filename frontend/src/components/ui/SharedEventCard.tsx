@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import Image from "next/image";
+import { EventThumbnail } from "./EventThumbnail";
 import {
   CalendarIcon,
   MapPinIcon,
@@ -70,19 +70,13 @@ export function SharedEventCard({
 
         {/* Media Thumbnail */}
         <div className="relative aspect-[16/9] rounded-xl overflow-hidden bg-[#191817]">
-          {event.imageUrl ? (
-            <Image
-              src={event.imageUrl}
-              alt={event.title}
-              fill
-              className="object-cover group-hover:scale-102 transition-transform duration-300"
-            />
-          ) : (
-            <div className="w-full h-full flex items-center justify-center bg-[#23211F] text-[#8E897F]">
-              <TicketIcon size={32} />
-            </div>
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent" />
+          <EventThumbnail
+            src={event.imageUrl}
+            title={event.title}
+            artForm={event.subGenre || event.artForm}
+            imgClassName="group-hover:scale-102 transition-transform duration-300"
+          />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent pointer-events-none" />
 
           {/* Subgenre Pill */}
           <div className="absolute top-2.5 left-2.5">

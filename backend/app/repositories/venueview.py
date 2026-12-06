@@ -802,6 +802,20 @@ class VenueViewRepository(BaseAsyncRepository):
         )
         return VenueSightlineRecord.model_validate(row)
 
+    async def list_sightlines(self, layout_version_id: str) -> list[VenueSightlineRecord]:
+        rows = await self._fetch_all_mappings(
+            text(
+                """
+                SELECT * FROM venue_sightline_metadata
+                WHERE layout_version_id = :lid
+                ORDER BY created_at ASC, id ASC
+                """
+            ),
+            {"lid": layout_version_id},
+            operation="venueview.list_sightlines",
+        )
+        return [VenueSightlineRecord.model_validate(r) for r in rows]
+
     # --- Event Inventory ---
     async def list_event_inventory_sections(self, event_id: str) -> list[EventInventorySectionRecord]:
         rows = await self._fetch_all_mappings(

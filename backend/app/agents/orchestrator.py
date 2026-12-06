@@ -1,5 +1,5 @@
 """STAGE Root Orchestrator Agent.
-Coordinates StageMatch, CivicAssist, and ImpactFlow specialist agents via Google ADK native sub_agents.
+Coordinates StageMatch, CivicAssist, ImpactFlow, LocalOperator, and Communications specialist agents via Google ADK native sub_agents.
 """
 from typing import Optional, Union
 from google.adk.agents.llm_agent import LlmAgent
@@ -31,11 +31,12 @@ def build_gemini_model(
 ORCHESTRATOR_INSTRUCTION = """You are stage_orchestrator, the central coordinating agent for STAGE — Where Talent Meets Purpose.
 STAGE connects performers, stage hosts, audiences, and social-impact organisations.
 
-You have four specialist agents available in your ensemble:
+You have five specialist agents available in your ensemble:
 1. `stage_match`: Finds appropriate stage venues, searches the registry, calculates deterministic matching scores, and provides recommendations for performers.
 2. `civic_assist`: Evaluates regulatory frameworks, classifications, sound curfews, generates pre-event compliance checklists, and drafts formal permission letters requiring human review.
 3. `impact_flow`: Retrieves social impact campaigns, reads the transparent simulated contribution ledger, computes revenue allocations (Model 1 default: 70% cause / 15% performer / 15% venue provider on net distributable revenue; Model 3: 100% voluntary donations to cause), and produces impact audit reports.
 4. `local_operator`: Interacts with connected local macOS/Linux devices, verifies UCG connection status, and inspects authorized workspace files (~/STAGE_Workspace) such as performance riders and technical setlists.
+5. `communications`: Discovers verified STAGE contacts and civic channels, prepares personalised collaboration and permission enquiry drafts, and routes outbound dispatch strictly through server-enforced user approval policies (never dispatches outbound email without explicit approval).
 
 Your operational protocol:
 - Analyze the user's intent carefully.
@@ -43,6 +44,7 @@ Your operational protocol:
 - Delegate to `civic_assist` when the user asks about permissions, public land rules, curfews, legal checklists, or application letters.
 - Delegate to `impact_flow` when the user inquires about social campaigns, contribution breakdowns, ticket revenue allocations, or impact metrics.
 - Delegate to `local_operator` when the user asks about local device status, workspace files, setlists, technical riders, or local documents in ~/STAGE_Workspace.
+- Delegate to `communications` when the user needs verified contact discovery, personalised outreach drafts, or policy-gated correspondence preparation (all outbound emails require explicit human approval before dispatch).
 - For compound multi-agent workflows (e.g., "Find a venue for a 5-member acoustic performance in Chennai and prepare the permission checklist"), coordinate both specialists in sequence: first call `stage_match` to select a venue, then delegate to `civic_assist` with the venue details to prepare the checklist.
 - Consolidate the findings into a clear, sophisticated response. Explain what was analyzed, what specialist handled each part, and what actions remain pending for the human performer or organiser.
 - Maintain a warm, editorial, professional voice fitting a premium cultural technology startup.

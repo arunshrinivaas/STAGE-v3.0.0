@@ -21,6 +21,8 @@ import { CancelBookingModal } from "@/components/dashboard/CancelBookingModal";
 import { EventDetailsModal } from "@/components/dashboard/EventDetailsModal";
 import { EventHistoryModal } from "@/components/dashboard/EventHistoryModal";
 import { SharedEventCard } from "@/components/ui/SharedEventCard";
+import { AutonomousJourneyPanel } from "@/components/journeys/AutonomousJourneyPanel";
+import { api } from "@/services/api";
 import { ReservationModal, ModalPayload } from "@/components/ui/ReservationModal";
 import { AudienceAiConcierge } from "@/components/dashboard/AudienceAiConcierge";
 import { QrCodeSvg } from "@/components/ui/QrCodeSvg";
@@ -29,7 +31,9 @@ import { AudienceBooking, PerformanceEvent, DigitalPassItem } from "@/types";
 
 export default function AudienceDashboardPage() {
   const { events, bookings, savedEventIds, toggleSaveEvent, causes, myPasses, currentUser } = useStageStore();
-  const [activeTab, setActiveTab] = useState<"discover" | "bookings" | "passes" | "attended" | "history" | "saved">("discover");
+  const [activeTab, setActiveTab] = useState<"discover" | "bookings" | "journeys" | "passes" | "attended" | "history" | "saved">("discover");
+  const [myJourneys, setMyJourneys] = useState<any[]>([]);
+  const [journeyPolicy, setJourneyPolicy] = useState<any | null>(null);
   const [modelFilter, setModelFilter] = useState<"all" | "model_1_commercial" | "model_2_open_talent" | "model_3_cause_driven">("all");
   const [selectedPass, setSelectedPass] = useState<AudienceBooking | null>(null);
   const [selectedEventModal, setSelectedEventModal] = useState<PerformanceEvent | null>(null);
@@ -366,9 +370,76 @@ export default function AudienceDashboardPage() {
             <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#C85A32]" />
           )}
         </button>
+
+        <button
+          onClick={() => {
+            setActiveTab("journeys");
+            api.listMyJourneys().then(setMyJourneys).catch(() => {});
+            api.getJourneyPolicy().then(setJourneyPolicy).catch(() => {});
+          }}
+          className={`pb-3 font-medium transition-colors relative flex items-center gap-2 shrink-0 ${
+            activeTab === "journeys"
+              ? "text-[#C85A32] font-semibold"
+              : "text-[#6B665E] hover:text-[#191817]"
+          }`}
+        >
+          <span>Autonomous Journeys</span>
+          {activeTab === "journeys" && (
+            <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#C85A32]" />
+          )}
+        </button>
       </div>
 
       {/* TAB 1: DISCOVER EVENTS */}
+      {activeTab === "journeys" && (
+        <section className="space-y-4 animate-in fade-in duration-200">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-editorial text-xl sm:text-2xl font-medium text-[#191817]">
+                Autonomous Event Journeys
+              </h2>
+              <p className="text-xs text-[#6B665E]">
+                Inspect coordinated itineraries across Calendar, Reminders, Notes, Apple Maps, and Gmail.
+              </p>
+            </div>
+            {journeyPolicy && (
+              <div className="flex flex-wrap items-center gap-3 bg-white border border-[#E8E5DC] rounded-xl px-3 py-2 text-xs">
+                {[
+                  { key: "auto_update_on_change", label: "Auto-sync on Event Change" },
+                  { key: "preserve_notes_on_cancel", label: "Preserve Notes on Cancel" },
+                  { key: "require_email_approval", label: "Require Email Approval" },
+                ].map((opt) => (
+                  <label key={opt.key} className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(journeyPolicy[opt.key])}
+                      onChange={async (e) => {
+                        const updated = await api.updateJourneyPolicy({
+                          [opt.key]: e.target.checked,
+                        });
+                        setJourneyPolicy(updated);
+                      }}
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                ))}
+              </div>
+            )}
+          </div>
+          {myJourneys.length === 0 ? (
+            <div className="rounded-2xl border border-[#E8E5DC] bg-white p-6 text-xs text-[#6B655B]">
+              No autonomous event journeys yet. Confirm an event booking to generate an itinerary.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {myJourneys.map((item: any) => (
+                <AutonomousJourneyPanel key={item.journey.id} bookingId={item.journey.booking_id} />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {activeTab === "discover" && (
         <section className="space-y-6 animate-in fade-in duration-200">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

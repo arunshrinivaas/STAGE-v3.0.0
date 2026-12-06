@@ -43,12 +43,13 @@ from app.services.pg_agentic_orchestrator import (
     dispatch_task_background,
 )
 from app.services.pg_agentic_policy import PolicyEngineService
-from app.services.pg_auth import get_pg_current_user, get_pg_db_required
+from app.services.pg_auth import get_pg_db_required, require_pg_role
 from app.services.pg_civic_permission_service import CivicPermissionService
 from app.services.pg_comms_engine import AutonomousCommsService
 from app.services.pg_scheduling_engine import AutonomousSchedulingService
 
 router = APIRouter(prefix="/api/v3/agentic", tags=["v3-agentic"])
+_require_agentic_operator = require_pg_role(["organiser", "admin"])
 
 
 class AgenticTaskCreateRequest(BaseModel):
@@ -113,7 +114,7 @@ async def _load_owned_task(
 async def create_agentic_task_v3(
     payload: AgenticTaskCreateRequest,
     background_tasks: BackgroundTasks,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticTaskDetailResponse:
     try:
@@ -148,7 +149,7 @@ async def list_agentic_tasks_v3(
     status: Optional[AgenticTaskStatus] = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> List[AgenticTaskRecord]:
     try:
@@ -162,7 +163,7 @@ async def list_agentic_tasks_v3(
 @router.get("/tasks/{task_id}", response_model=AgenticTaskDetailResponse)
 async def get_agentic_task_v3(
     task_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticTaskDetailResponse:
     try:
@@ -181,7 +182,7 @@ async def get_agentic_task_v3(
 @router.get("/tasks/{task_id}/steps", response_model=List[AgenticStepRecord])
 async def get_agentic_task_steps_v3(
     task_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> List[AgenticStepRecord]:
     repo = AgenticRepository(session)
@@ -192,7 +193,7 @@ async def get_agentic_task_steps_v3(
 @router.get("/tasks/{task_id}/activity", response_model=List[AgenticAuditLogRecord])
 async def get_agentic_task_activity_v3(
     task_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> List[AgenticAuditLogRecord]:
     repo = AgenticRepository(session)
@@ -203,7 +204,7 @@ async def get_agentic_task_activity_v3(
 @router.post("/tasks/{task_id}/pause", response_model=AgenticTaskRecord)
 async def pause_agentic_task_v3(
     task_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticTaskRecord:
     return await AgenticOrchestratorService(session).pause_task(
@@ -214,7 +215,7 @@ async def pause_agentic_task_v3(
 @router.post("/tasks/{task_id}/resume", response_model=AgenticTaskRecord)
 async def resume_agentic_task_v3(
     task_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticTaskRecord:
     return await AgenticOrchestratorService(session).resume_task(
@@ -225,7 +226,7 @@ async def resume_agentic_task_v3(
 @router.post("/tasks/{task_id}/cancel", response_model=AgenticTaskRecord)
 async def cancel_agentic_task_v3(
     task_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticTaskRecord:
     return await AgenticOrchestratorService(session).cancel_task(
@@ -237,7 +238,7 @@ async def cancel_agentic_task_v3(
 async def list_agentic_approvals_v3(
     status: Optional[ApprovalStatus] = Query(None),
     task_id: Optional[str] = Query(None),
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> List[AgenticApprovalRecord]:
     return await AgenticRepository(session).list_approvals_for_user(
@@ -249,7 +250,7 @@ async def list_agentic_approvals_v3(
 async def decide_agentic_approval_v3(
     approval_id: str,
     payload: AgenticApprovalDecisionRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
     approval, task = await AgenticOrchestratorService(session).decide_approval(
@@ -266,7 +267,7 @@ async def decide_agentic_approval_v3(
 
 @router.get("/policies", response_model=List[AgenticPolicyRecord])
 async def list_agentic_policies_v3(
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> List[AgenticPolicyRecord]:
     return await PolicyEngineService(session).get_or_create_default_policies(current_user.id)
@@ -275,7 +276,7 @@ async def list_agentic_policies_v3(
 @router.post("/policies", response_model=AgenticPolicyRecord, status_code=201)
 async def create_agentic_policy_v3(
     payload: AgenticPolicyCreateRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticPolicyRecord:
     return await AgenticRepository(session).create_policy(
@@ -295,7 +296,7 @@ async def create_agentic_policy_v3(
 async def update_agentic_policy_v3(
     policy_id: str,
     payload: AgenticPolicyUpdateRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticPolicyRecord:
     updated = await AgenticRepository(session).update_policy(
@@ -328,7 +329,7 @@ class SchedulingWorkspaceResponse(BaseModel):
 @router.get("/schedules", response_model=SchedulingWorkspaceResponse)
 async def list_agentic_schedules_v3(
     task_id: Optional[str] = Query(None),
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> SchedulingWorkspaceResponse:
     svc = AutonomousSchedulingService(session)
@@ -349,7 +350,7 @@ async def list_agentic_schedules_v3(
 async def recalculate_agentic_schedule_v3(
     schedule_id: str,
     payload: ScheduleRecalculateRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> ScheduleBundleResponse:
     svc = AutonomousSchedulingService(session)
@@ -364,7 +365,7 @@ async def recalculate_agentic_schedule_v3(
 @router.post("/schedule-items/{item_id}/sync", response_model=AgenticScheduleItemRecord)
 async def sync_agentic_schedule_item_v3(
     item_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticScheduleItemRecord:
     svc = AutonomousSchedulingService(session)
@@ -374,7 +375,7 @@ async def sync_agentic_schedule_item_v3(
 @router.post("/schedule-items/{item_id}/cancel", response_model=AgenticScheduleItemRecord)
 async def cancel_agentic_schedule_item_v3(
     item_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> AgenticScheduleItemRecord:
     svc = AutonomousSchedulingService(session)
@@ -418,7 +419,7 @@ class InboundReplyRequest(BaseModel):
 @router.get("/comms", response_model=CommsWorkspaceResponse)
 async def list_agentic_comms_v3(
     task_id: Optional[str] = Query(None),
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CommsWorkspaceResponse:
     svc = AutonomousCommsService(session)
@@ -433,7 +434,7 @@ async def list_agentic_comms_v3(
 @router.post("/comms/oauth/gmail/start")
 async def start_gmail_oauth_v3(
     payload: GmailOAuthStartRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, str]:
     svc = AutonomousCommsService(session)
@@ -443,7 +444,7 @@ async def start_gmail_oauth_v3(
 @router.post("/comms/oauth/gmail/callback", response_model=CommunicationAccountPublicRecord)
 async def complete_gmail_oauth_v3(
     payload: GmailOAuthCallbackRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CommunicationAccountPublicRecord:
     svc = AutonomousCommsService(session)
@@ -459,7 +460,7 @@ async def complete_gmail_oauth_v3(
 @router.post("/comms/accounts/{account_id}/sync-inbox")
 async def sync_gmail_inbox_v3(
     account_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
     svc = AutonomousCommsService(session)
@@ -491,7 +492,7 @@ class CivicCaseDetailResponse(BaseModel):
 @router.post("/civic-cases/assess")
 async def assess_civic_permissions_v3(
     payload: CivicAssessRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
     svc = CivicPermissionService(session)
@@ -510,7 +511,7 @@ async def assess_civic_permissions_v3(
 @router.post("/civic-cases", response_model=CivicPermissionCaseRecord, status_code=201)
 async def create_civic_case_v3(
     payload: CivicAssessRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CivicPermissionCaseRecord:
     svc = CivicPermissionService(session)
@@ -530,7 +531,7 @@ async def create_civic_case_v3(
 async def list_civic_cases_v3(
     event_id: Optional[str] = Query(None),
     status: Optional[CivicCaseStatus] = Query(None),
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> List[CivicPermissionCaseRecord]:
     svc = CivicPermissionService(session)
@@ -542,7 +543,7 @@ async def list_civic_cases_v3(
 @router.get("/civic-cases/{case_id}", response_model=CivicCaseDetailResponse)
 async def get_civic_case_v3(
     case_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CivicCaseDetailResponse:
     svc = CivicPermissionService(session)
@@ -559,7 +560,7 @@ async def get_civic_case_v3(
 async def transition_civic_case_v3(
     case_id: str,
     payload: CivicCaseTransitionRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CivicPermissionCaseRecord:
     svc = CivicPermissionService(session)
@@ -576,7 +577,7 @@ async def transition_civic_case_v3(
 async def prepare_civic_correspondence_v3(
     case_id: str,
     recipient_email: Optional[str] = Query(None),
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
     svc = CivicPermissionService(session)
@@ -588,7 +589,7 @@ async def prepare_civic_correspondence_v3(
 @router.delete("/comms/accounts/{account_id}", response_model=CommunicationAccountPublicRecord)
 async def revoke_comms_account_v3(
     account_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CommunicationAccountPublicRecord:
     svc = AutonomousCommsService(session)
@@ -598,7 +599,7 @@ async def revoke_comms_account_v3(
 @router.post("/comms/messages", response_model=CommunicationMessageRecord, status_code=201)
 async def prepare_comms_draft_v3(
     payload: CommsDraftRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CommunicationMessageRecord:
     svc = AutonomousCommsService(session)
@@ -617,7 +618,7 @@ async def prepare_comms_draft_v3(
 @router.post("/comms/messages/{message_id}/send", response_model=CommunicationMessageRecord)
 async def send_comms_message_v3(
     message_id: str,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CommunicationMessageRecord:
     svc = AutonomousCommsService(session)
@@ -628,7 +629,7 @@ async def send_comms_message_v3(
 async def process_inbound_reply_v3(
     thread_id: str,
     payload: InboundReplyRequest,
-    current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(_require_agentic_operator),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CommunicationMessageRecord:
     svc = AutonomousCommsService(session)

@@ -911,7 +911,30 @@ export interface VenueGeometryAsset {
   size_bytes: number;
   checksum_sha256: string;
   asset_version: string;
+  metadata_json?: Record<string, any>;
   created_at: string;
+}
+
+export interface VenueSightline {
+  id: string;
+  layout_version_id: string;
+  seat_id?: string | null;
+  section_id?: string | null;
+  eye_height_m: number;
+  stage_focal_distance_m: number;
+  visibility_score: number;
+  obstruction_level: string;
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface VenueViewerMeta {
+  venue_id: string;
+  venue_name?: string | null;
+  venue_type?: string | null;
+  city?: string | null;
+  address?: string | null;
+  is_outdoor: boolean;
 }
 
 export interface VenueLayoutDetail {
@@ -1012,6 +1035,8 @@ export interface EventVenueViewerData {
   rows: VenueSeatingRow[];
   seats: VenueSeat[];
   spatial_features: VenueSpatialFeature[];
+  sightlines?: VenueSightline[];
+  venue_meta?: VenueViewerMeta;
   section_inventory: EventSectionInventoryItem[];
   seat_inventory: EventSeatInventoryItem[];
   my_holds: VenueViewHold[];

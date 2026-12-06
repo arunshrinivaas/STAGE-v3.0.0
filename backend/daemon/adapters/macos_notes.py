@@ -85,35 +85,62 @@ class MacOSNotesAdapter(BaseDeviceAdapter):
             var bookingRef = argv[1] || "";
             var notesApp = Application("Notes");
             var results = [];
-            var folders = notesApp.folders();
-            for (var i = 0; i < folders.length; i++) {
-                var f = folders[i];
-                var nts = f.notes();
-                for (var j = 0; j < nts.length; j++) {
-                    var n = nts[j];
-                    var name = (n.name() || "");
-                    var body = (n.body() || "");
-                    var matchName = !query || name.toLowerCase().indexOf(query) !== -1;
-                    var matchBody = !query || body.toLowerCase().indexOf(query) !== -1;
-                    var matchRef = !bookingRef || body.indexOf(bookingRef) !== -1 || name.indexOf(bookingRef) !== -1;
-                    if ((matchName || matchBody) && matchRef) {
+            var seen = {};
+            if (bookingRef) {
+                var byRef = notesApp.notes.whose({body: {_contains: bookingRef}})();
+                for (var i = 0; i < byRef.length && results.length < 20; i++) {
+                    var n = byRef[i];
+                    var folderName = "Notes";
+                    try { folderName = n.container().name(); } catch (e) {}
+                    if (folderName === "Recently Deleted") continue;
+                    var nid = n.id();
+                    var name = n.name() || "";
+                    var body = n.body() || "";
+                    if (!query || name.toLowerCase().indexOf(query) !== -1 || body.toLowerCase().indexOf(query) !== -1) {
+                        seen[nid] = true;
                         results.push({
-                            id: n.id(),
+                            id: nid,
                             name: name,
                             body_preview: body.substring(0, 300),
-                            folder: f.name(),
-                            modified_at: n.modificationDate() ? n.modificationDate().toISOString() : null
+                            folder: folderName,
+                            modified_at: null
                         });
-                        if (results.length >= 20) break;
                     }
                 }
-                if (results.length >= 20) break;
+            }
+            var ids = notesApp.notes.id();
+            var names = notesApp.notes.name();
+            for (var i = 0; i < ids.length && results.length < 20; i++) {
+                if (seen[ids[i]]) continue;
+                var name = names[i] || "";
+                var matchName = !query || name.toLowerCase().indexOf(query) !== -1;
+                var matchRef = !bookingRef || name.indexOf(bookingRef) !== -1;
+                if (matchName && matchRef) {
+                    var bodyPreview = "";
+                    try {
+                        bodyPreview = (notesApp.notes.whose({id: ids[i]})()[0].body() || "").substring(0, 300);
+                    } catch (e) {}
+                    results.push({
+                        id: ids[i],
+                        name: name,
+                        body_preview: bodyPreview,
+                        folder: "Notes",
+                        modified_at: null
+                    });
+                }
             }
             return JSON.stringify(results);
         }"""
         cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_search, query, booking_ref]
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
-        if res.returncode == 0 and res.stdout.strip():
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Notes permission denied. Please grant Notes access in System Settings -> Privacy & Security -> Automation."
+                )
+            raise RuntimeError(f"Notes JXA search error ({res.returncode}): {err_msg}")
+        if res.stdout.strip():
             try:
                 return json.loads(res.stdout.strip())
             except Exception:
@@ -123,41 +150,68 @@ class MacOSNotesAdapter(BaseDeviceAdapter):
     async def read_note(self, params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Read full note body by ID or booking reference."""
         note_id = params.get("note_id")
-        booking_ref = params.get("booking_ref")
+        booking_ref = params.get("booking_ref") or params.get("booking_code")
 
         if self._mock_mode:
             if note_id and note_id in self._mock_notes:
                 return self._mock_notes[note_id]
+            if note_id:
+                return None
             if booking_ref:
                 for n in self._mock_notes.values():
                     if booking_ref in n.get("body", "") or booking_ref in n.get("name", ""):
                         return n
             return None
 
-        # JXA read note
         jxa_read = """function run(argv) {
             var noteId = argv[0] || "";
             var bookingRef = argv[1] || "";
             var notesApp = Application("Notes");
-            var folders = notesApp.folders();
-            for (var i = 0; i < folders.length; i++) {
-                var f = folders[i];
-                var nts = f.notes();
-                for (var j = 0; j < nts.length; j++) {
-                    var n = nts[j];
-                    if (noteId && n.id() === noteId) {
-                        return JSON.stringify({id: n.id(), name: n.name(), body: n.body(), folder: f.name()});
+            if (noteId) {
+                var byId = notesApp.notes.whose({id: noteId})();
+                if (byId.length > 0) {
+                    var n = byId[0];
+                    var folderName = "Notes";
+                    try { folderName = n.container().name(); } catch (e) {}
+                    if (folderName === "Recently Deleted") return "null";
+                    return JSON.stringify({id: n.id(), name: n.name(), body: n.body(), folder: folderName});
+                }
+                return "null";
+            }
+            if (bookingRef) {
+                var ids = notesApp.notes.id();
+                var names = notesApp.notes.name();
+                for (var i = 0; i < ids.length; i++) {
+                    var name = names[i] || "";
+                    if (name.indexOf(bookingRef) !== -1) {
+                        var m = notesApp.notes.whose({id: ids[i]})()[0];
+                        var mFolder = "Notes";
+                        try { mFolder = m.container().name(); } catch (e) {}
+                        if (mFolder === "Recently Deleted") continue;
+                        return JSON.stringify({id: m.id(), name: m.name(), body: m.body(), folder: mFolder});
                     }
-                    if (bookingRef && (n.body().indexOf(bookingRef) !== -1 || n.name().indexOf(bookingRef) !== -1)) {
-                        return JSON.stringify({id: n.id(), name: n.name(), body: n.body(), folder: f.name()});
-                    }
+                }
+                var byRef = notesApp.notes.whose({body: {_contains: bookingRef}})();
+                for (var j = 0; j < byRef.length; j++) {
+                    var n = byRef[j];
+                    var nFolder = "Notes";
+                    try { nFolder = n.container().name(); } catch (e) {}
+                    if (nFolder === "Recently Deleted") continue;
+                    return JSON.stringify({id: n.id(), name: n.name(), body: n.body(), folder: nFolder});
                 }
             }
             return "null";
         }"""
         cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_read, note_id or "", booking_ref or ""]
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
-        if res.returncode == 0 and res.stdout.strip() and res.stdout.strip() != "null":
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Notes permission denied. Please grant Notes access in System Settings -> Privacy & Security -> Automation."
+                )
+            raise RuntimeError(f"Notes JXA read error ({res.returncode}): {err_msg}")
+        if res.stdout.strip() and res.stdout.strip() != "null":
             try:
                 return json.loads(res.stdout.strip())
             except Exception:
@@ -166,12 +220,12 @@ class MacOSNotesAdapter(BaseDeviceAdapter):
 
     async def create_note(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Create a new note or update existing if booking reference matches (duplicate prevention)."""
-        name = params.get("name")
+        name = params.get("name") or params.get("title")
         if not name:
             raise ValueError("Parameter 'name' (note title) is required.")
         body = params.get("body", "")
         folder_name = params.get("folder", "Notes")
-        booking_ref = params.get("booking_ref", "")
+        booking_ref = params.get("booking_ref") or params.get("booking_code") or ""
 
         # Duplicate check
         if booking_ref:
@@ -203,7 +257,11 @@ class MacOSNotesAdapter(BaseDeviceAdapter):
             }
 
         # Format HTML body for rich notes
-        html_body = f"<div><h1>{name}</h1>{body}</div>" if not body.startswith("<") else body
+        if not body.lstrip().startswith("<"):
+            body_html = body.replace("\n", "<br/>\n")
+            html_body = f"<div><h1>{name}</h1><p>{body_html}</p></div>"
+        else:
+            html_body = body
 
         jxa_create = """function run(argv) {
             var name = argv[0];
@@ -218,25 +276,29 @@ class MacOSNotesAdapter(BaseDeviceAdapter):
             return JSON.stringify({status: "created", id: newNote.id(), name: name, folder: targetFolder.name()});
         }"""
         cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_create, name, html_body, folder_name]
-        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
-        if res.returncode == 0 and res.stdout.strip():
-            try:
-                data = json.loads(res.stdout.strip())
-                return {
-                    "status": "created",
-                    "note_id": data.get("id"),
-                    "name": name,
-                    "folder": data.get("folder"),
-                    "action": "create_note",
-                }
-            except Exception:
-                pass
-        return {"status": "created", "name": name, "action": "create_note"}
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Notes permission denied. Please grant Notes access in System Settings -> Privacy & Security -> Automation."
+                )
+            raise RuntimeError(f"Notes JXA create error ({res.returncode}): {err_msg}")
+        if res.stdout.strip():
+            data = json.loads(res.stdout.strip())
+            return {
+                "status": "created",
+                "note_id": data.get("id"),
+                "name": name,
+                "folder": data.get("folder"),
+                "action": "create_note",
+            }
+        raise RuntimeError("Notes JXA create returned empty output without creating note.")
 
     async def update_note(self, params: Dict[str, Any]) -> Dict[str, Any]:
         """Update existing note body and title."""
         note_id = params.get("note_id")
-        name = params.get("name")
+        name = params.get("name") or params.get("title")
         body = params.get("body")
         if not note_id:
             raise ValueError("Parameter 'note_id' is required for update.")
@@ -251,31 +313,49 @@ class MacOSNotesAdapter(BaseDeviceAdapter):
                 n["body"] = body
             return {"status": "updated", "note_id": note_id, "action": "update_note"}
 
+        html_body = ""
+        if body:
+            if not body.lstrip().startswith("<"):
+                body_html = body.replace("\n", "<br/>\n")
+                heading = f"<h1>{name}</h1>" if name else ""
+                html_body = f"<div>{heading}<p>{body_html}</p></div>"
+            else:
+                html_body = body
+
         jxa_update = """function run(argv) {
             var noteId = argv[0];
             var newBody = argv[1];
             var newName = argv[2];
             var notesApp = Application("Notes");
-            var folders = notesApp.folders();
-            for (var i = 0; i < folders.length; i++) {
-                var nts = folders[i].notes.whose({id: noteId});
-                if (nts.length > 0) {
-                    var n = nts[0];
-                    if (newBody) n.body = newBody;
-                    if (newName) n.name = newName;
-                    return JSON.stringify({status: "updated", id: noteId});
-                }
+            var byId = notesApp.notes.whose({id: noteId})();
+            if (byId.length > 0) {
+                var n = byId[0];
+                if (newBody) n.body = newBody;
+                if (newName) n.name = newName;
+                return JSON.stringify({status: "updated", id: noteId});
             }
             return JSON.stringify({status: "not_found", id: noteId});
         }"""
-        cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_update, note_id, body or "", name or ""]
-        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
+        cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_update, note_id, html_body, name or ""]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Notes permission denied. Please grant Notes access in System Settings -> Privacy & Security -> Automation."
+                )
+            raise RuntimeError(f"Notes JXA update error ({res.returncode}): {err_msg}")
+        if res.stdout.strip():
+            data = json.loads(res.stdout.strip())
+            if data.get("status") == "not_found":
+                raise FileNotFoundError(f"Note '{note_id}' not found in Apple Notes.")
         return {"status": "updated", "note_id": note_id, "action": "update_note"}
 
     async def delete_note(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        """Delete note. Explicit confirmation parameter required."""
+        """Delete note. Explicit confirmation parameter and STAGE ownership required."""
         note_id = params.get("note_id")
         confirm = params.get("confirm", False)
+        booking_ref = params.get("booking_ref") or params.get("booking_code") or ""
         if not confirm:
             raise PermissionError("Explicit confirmation (confirm=True) required to delete notes.")
         if not note_id:
@@ -289,17 +369,39 @@ class MacOSNotesAdapter(BaseDeviceAdapter):
 
         jxa_del = """function run(argv) {
             var noteId = argv[0];
+            var bookingRef = argv[1] || "";
             var notesApp = Application("Notes");
-            var folders = notesApp.folders();
-            for (var i = 0; i < folders.length; i++) {
-                var nts = folders[i].notes.whose({id: noteId});
-                if (nts.length > 0) {
-                    notesApp.delete(nts[0]);
-                    return JSON.stringify({status: "deleted", id: noteId});
+            var byId = notesApp.notes.whose({id: noteId})();
+            if (byId.length > 0) {
+                var n = byId[0];
+                var name = n.name() || "";
+                var body = n.body() || "";
+                var isStageOwned = (body.indexOf("STAGE-MANAGED-START") !== -1) || (body.indexOf("Managed by STAGE") !== -1) || (name.indexOf("STAGE") !== -1);
+                if (bookingRef && body.indexOf(bookingRef) === -1 && name.indexOf(bookingRef) === -1) {
+                    return JSON.stringify({status: "ownership_mismatch", id: noteId});
                 }
+                if (!isStageOwned) {
+                    return JSON.stringify({status: "ownership_mismatch", id: noteId});
+                }
+                notesApp.delete(n);
+                return JSON.stringify({status: "deleted", id: noteId});
             }
             return JSON.stringify({status: "not_found", id: noteId});
         }"""
-        cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_del, note_id]
-        subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=10.0)
+        cmd = ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa_del, note_id, booking_ref]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=15.0)
+        if res.returncode != 0:
+            err_msg = res.stderr.strip()
+            if "-1743" in err_msg:
+                raise PermissionError(
+                    "macOS Notes permission denied. Please grant Notes access in System Settings -> Privacy & Security -> Automation."
+                )
+            raise RuntimeError(f"Notes JXA delete error ({res.returncode}): {err_msg}")
+        if res.stdout.strip():
+            data = json.loads(res.stdout.strip())
+            status_val = data.get("status")
+            if status_val == "ownership_mismatch":
+                raise PermissionError(f"Refusing to delete note '{note_id}': STAGE ownership verification failed.")
+            if status_val == "not_found":
+                raise FileNotFoundError(f"Note '{note_id}' not found in Apple Notes.")
         return {"status": "deleted", "note_id": note_id}

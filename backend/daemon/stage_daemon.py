@@ -36,6 +36,7 @@ from daemon.adapters.sandboxed_fs import SandboxedFilesystemAdapter
 from daemon.adapters.macos_calendar import MacOSCalendarAdapter
 from daemon.adapters.macos_reminders import MacOSRemindersAdapter
 from daemon.adapters.macos_notes import MacOSNotesAdapter
+from daemon.adapters.macos_maps import AppleMapsAdapter
 from daemon.adapters.unsupported import UnsupportedProductivityAdapter
 from daemon.system_info import detect_device_capabilities
 
@@ -202,10 +203,12 @@ class STAGELocalDaemon:
             self.calendar_adapter = MacOSCalendarAdapter(mock_mode=mock_mode)
             self.reminders_adapter = MacOSRemindersAdapter(mock_mode=mock_mode)
             self.notes_adapter = MacOSNotesAdapter(mock_mode=mock_mode)
+            self.maps_adapter = AppleMapsAdapter(mock_mode=mock_mode)
         else:
             self.calendar_adapter = UnsupportedProductivityAdapter("calendar", sys.platform)
             self.reminders_adapter = UnsupportedProductivityAdapter("reminders", sys.platform)
             self.notes_adapter = UnsupportedProductivityAdapter("notes", sys.platform)
+            self.maps_adapter = AppleMapsAdapter(mock_mode=True)
 
         self.running = False
         self.ws = None
@@ -248,8 +251,13 @@ class STAGELocalDaemon:
             # General Status
             elif method == "status":
                 fs_status = await self.fs_adapter.status()
+                supported = list(fs_status.get("supported_adapters", ["filesystem"]))
+                for adp_name in ("calendar", "reminders", "notes", "maps"):
+                    if adp_name not in supported and (sys.platform == "darwin" or self.mock_mode or adp_name == "maps"):
+                        supported.append(adp_name)
                 result = {
                     **fs_status,
+                    "supported_adapters": supported,
                     "device_name": self.device_name,
                     "platform": sys.platform,
                     "capabilities": self.capabilities,
@@ -260,6 +268,8 @@ class STAGELocalDaemon:
             elif method == "read":
                 result = await self.fs_adapter.read(params)
             # Calendar Adapter
+            elif method in ("calendar_status", "calendar.status"):
+                result = await self.calendar_adapter.status()
             elif method in ("calendar_list", "calendar.list", "list_calendars"):
                 result = await self.calendar_adapter.list_calendars()
             elif method in ("calendar_search", "calendar.search", "search_events", "calendar.search_events"):
@@ -290,16 +300,21 @@ class STAGELocalDaemon:
             elif method in ("reminders_delete", "reminders.delete", "delete_reminder", "reminders.delete_reminder"):
                 result = await self.reminders_adapter.delete_reminder(params)
             # Notes Adapter
-            elif method in ("notes_search", "notes.search", "search_notes"):
+            elif method in ("notes_search", "notes.search", "search_notes", "notes.search_notes"):
                 result = await self.notes_adapter.search_notes(params)
-            elif method in ("notes_read", "notes.read", "read_note"):
+            elif method in ("notes_read", "notes.read", "read_note", "notes.read_note"):
                 result = await self.notes_adapter.read_note(params)
-            elif method in ("notes_create", "notes.create", "create_note"):
+            elif method in ("notes_create", "notes.create", "create_note", "notes.create_note"):
                 result = await self.notes_adapter.create_note(params)
-            elif method in ("notes_update", "notes.update", "update_note"):
+            elif method in ("notes_update", "notes.update", "update_note", "notes.update_note"):
                 result = await self.notes_adapter.update_note(params)
-            elif method in ("notes_delete", "notes.delete", "delete_note"):
+            elif method in ("notes_delete", "notes.delete", "delete_note", "notes.delete_note"):
                 result = await self.notes_adapter.delete_note(params)
+            # Apple Maps Adapter
+            elif method in ("maps_prepare_route", "maps.prepare_route", "prepare_route"):
+                result = await self.maps_adapter.prepare_route(params)
+            elif method in ("maps_status", "maps.status"):
+                result = await self.maps_adapter.status()
             else:
                 response_payload = {
                     "id": req_id,

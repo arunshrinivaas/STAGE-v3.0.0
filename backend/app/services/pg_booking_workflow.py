@@ -5,10 +5,13 @@ AsyncSession transaction without SQLite fallback or dual writes.
 """
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import time
 import uuid
+
+logger = logging.getLogger(__name__)
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
@@ -513,8 +516,9 @@ class PostgresBookingWorkflowService:
         )
 
         # 5. Transactional outbox: booking.created + payment_idempotency
+        outbox_ev_id = f"ev-bk-{uuid.uuid4().hex[:12]}"
         await self.outbox.record_event(
-            event_id=f"ev-bk-{uuid.uuid4().hex[:12]}",
+            event_id=outbox_ev_id,
             event_type="booking.created",
             aggregate_type="booking",
             aggregate_id=booking.id,
@@ -549,6 +553,17 @@ class PostgresBookingWorkflowService:
                     status_code=409,
                     detail="Duplicate payment submission blocked: this transaction has already been processed.",
                 )
+
+        # 5b. Milestone 25: Autonomous Event Journey Preparation (never invalidates confirmed booking)
+        try:
+            from app.services.pg_journey_coordinator import JourneyCoordinator
+            async with self.session.begin_nested():
+                await JourneyCoordinator(self.session).prepare_journey_for_booking(
+                    booking_id=booking.id,
+                    source_outbox_event_id=outbox_ev_id,
+                )
+        except Exception as j_exc:
+            logger.warning("Journey preparation skipped for booking %s: %s", booking.id, j_exc)
 
         # 6. Issue N cryptographically signed digital passes (1 per ticket)
         pass_items: List[DigitalPassCreate] = []
@@ -788,6 +803,15 @@ class PostgresBookingWorkflowService:
                 "refund_amount": str(refund_amount),
             },
         )
+        try:
+            from app.services.pg_journey_coordinator import JourneyCoordinator
+            async with self.session.begin_nested():
+                await JourneyCoordinator(self.session).cancel_journey(
+                    booking_id=booking_existing.id,
+                    reason="Booking cancelled",
+                )
+        except Exception as j_exc:
+            logger.warning("Journey cancellation skipped for booking %s: %s", booking_existing.id, j_exc)
         return _to_booking_response(cancelled)
 
     async def list_passes_for_booking(

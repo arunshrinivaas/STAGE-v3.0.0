@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import uuid
 from decimal import Decimal
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -316,7 +318,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 30,
             "price_label": "₹450",
             "seat_status": "available",
-            "image_url": "https://images.unsplash.com/photo-1511192336575-5a79af67a629?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-01-sitar-cello.svg",
             "description": meta_m1 + "An intimate dusk recital where centuries-old Hindustani ragas intertwine with contemplative European chamber harmonics.",
             "cause_id": "cause-01",
             "cause_name": "Instruments for Riverbank Classrooms",
@@ -344,7 +346,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 12,
             "price_label": "₹600",
             "seat_status": "limited",
-            "image_url": "https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-02-kathak.svg",
             "description": meta_m1 + "A raw, kinetic exploration of migration, belonging, and memory.",
             "cause_id": "cause-03",
             "cause_name": "Preserving Delta Folk & Classical Traditions",
@@ -372,7 +374,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 38,
             "price_label": "₹350",
             "seat_status": "available",
-            "image_url": "https://images.unsplash.com/photo-1507676184212-d03ab07a01bf?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-03-monologues.svg",
             "description": meta_m1 + "Seven intensely vulnerable monologues written in collaboration with frontline workers.",
             "cause_id": "cause-02",
             "cause_name": "Shelter Stories: Creative Therapy for Youth",
@@ -400,7 +402,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 28,
             "price_label": "Free entry / RSVP required",
             "seat_status": "available",
-            "image_url": "https://images.unsplash.com/photo-1475721027785-f74eccf877e2?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-04-spoken-word.svg",
             "description": "An electric evening of spoken word poetry. Community open mic slots open after the headline performance.",
             "cause_id": None,
             "cause_name": None,
@@ -428,7 +430,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 110,
             "price_label": "Public open access · Donations welcomed",
             "seat_status": "available",
-            "image_url": "https://images.unsplash.com/photo-1533105079780-92b9be482077?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-05-brass-fanfare.svg",
             "description": "Reclaiming public squares with soaring trumpets and dholak-infused street rhythms. 100% of voluntary donations go directly to Green Stages.",
             "cause_id": "cause-04",
             "cause_name": "Green Stages: Low-Carbon Public Art",
@@ -456,7 +458,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 40,
             "price_label": "₹750",
             "seat_status": "available",
-            "image_url": "https://images.unsplash.com/photo-1516450360452-9312f5e86fc7?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-06-midnight-raga.svg",
             "description": meta_m1 + "A meditative 90-minute sonic journey bridging bowed sarangi melodies with warm analog synthesizers.",
             "cause_id": "cause-01",
             "cause_name": "Instruments for Riverbank Classrooms",
@@ -484,7 +486,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 250,
             "price_label": "Free entry / Open-air RSVP",
             "seat_status": "available",
-            "image_url": "https://images.unsplash.com/photo-1540039155733-5bb30b53aa14?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-07-acoustic-cypher.svg",
             "description": "Open-air community acoustic cypher and emerging talent showcase in the sunken lawn. Free RSVP capacity reservation.",
             "cause_id": None,
             "cause_name": None,
@@ -512,7 +514,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 30,
             "price_label": "Free admission · Voluntary cause donations",
             "seat_status": "available",
-            "image_url": "https://images.unsplash.com/photo-1511192336575-5a79af67a629?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-08-sitar-schools.svg",
             "description": meta_m3 + "Free community matinee with reserved seating; 100% of optional voluntary donations fund student instruments.",
             "cause_id": "cause-01",
             "cause_name": "Instruments for Riverbank Classrooms",
@@ -540,7 +542,7 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
             "available_seats": 55,
             "price_label": "₹500",
             "seat_status": "available",
-            "image_url": "https://images.unsplash.com/photo-1516450360452-9312f5e86fc7?w=900&auto=format&fit=crop&q=85",
+            "image_url": "/images/events/evt-val-01-showcase.svg",
             "description": meta_val + "Deliberately incomplete Model 1 validation scenario (missing 70/15/15 split and layout) to demonstrate booking/payment blocking.",
             "cause_id": "cause-01",
             "cause_name": "Instruments for Riverbank Classrooms",
@@ -582,279 +584,644 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
                     price_label = EXCLUDED.price_label,
                     description = EXCLUDED.description,
                     venue_id = EXCLUDED.venue_id,
+                    image_url = CASE
+                        WHEN events.image_url IS NULL
+                          OR events.image_url = ''
+                          OR events.image_url LIKE 'https://images.unsplash.com/%'
+                        THEN EXCLUDED.image_url
+                        ELSE events.image_url
+                    END,
                     organiser_id = COALESCE(events.organiser_id, EXCLUDED.organiser_id)
                 """
             ),
             {**ev, "organiser_id": organiser.id if organiser else None},
         )
 
-    # 5. Published VenueView layout for venue-01 + inventory initialization on evt-01
+    # 5. Published VenueView layouts (100-164+ seats for demo auditoriums)
     vv_service = VenueViewService(session)
-    existing_pub = await vv_service.repo.get_latest_published_layout("venue-01")
-    if existing_pub is None and actor is not None:
+
+    async def _populate_curved_rows(
+        *,
+        layout_id: str,
+        section_id: str,
+        section_code: str,
+        row_specs: List[Tuple[str, int, int, float, float, float, float]],
+        # (row_label, row_order, seat_count, z_center_m, elevation_m, seat_spacing_m, aisle_gap_m)
+        stage_z_m: float,
+        curve_strength: float = 0.025,
+        x_offset_m: float = 0.0,
+        fixed_yaw_deg: Optional[float] = None,
+        ada_first_row_ends: bool = False,
+        restricted_last_row_ends: bool = False,
+    ) -> List[Any]:
+        all_seats: List[Any] = []
+        for r_idx, (r_label, r_order, seat_count, z_c, elev_m, spacing_m, aisle_gap_m) in enumerate(row_specs):
+            row_obj = await vv_service.repo.add_row(
+                layout_version_id=layout_id,
+                section_id=section_id,
+                row_label=r_label,
+                row_order=r_order,
+                elevation_m=elev_m,
+            )
+            half = seat_count // 2
+            for idx in range(seat_count):
+                seat_num = idx + 1
+                seat_label = str(seat_num)
+                seat_code = f"{section_code}-{r_label}-{seat_label}"
+                if aisle_gap_m > 0:
+                    # Split evenly left/right around a clear center aisle
+                    if idx < half:
+                        sx = x_offset_m - (aisle_gap_m / 2.0) - (half - 1 - idx) * spacing_m - spacing_m * 0.5
+                    else:
+                        sx = x_offset_m + (aisle_gap_m / 2.0) + (idx - half) * spacing_m + spacing_m * 0.5
+                else:
+                    sx = x_offset_m + (idx - (seat_count - 1) / 2.0) * spacing_m
+
+                # Gentle auditorium curvature: outer seats curve slightly forward toward stage (-Z)
+                sz = z_c - curve_strength * ((sx - x_offset_m) ** 2)
+                if fixed_yaw_deg is not None:
+                    yaw_deg = fixed_yaw_deg
+                else:
+                    dx_stage = 0.0 - sx
+                    dz_stage = stage_z_m - sz
+                    yaw_deg = round(math.degrees(math.atan2(-dx_stage, -dz_stage)), 2)
+
+                is_ada = ada_first_row_ends and r_idx == 0 and (idx == 0 or idx == seat_count - 1)
+                is_restr = (
+                    restricted_last_row_ends
+                    and r_idx == len(row_specs) - 1
+                    and (idx == 0 or idx == seat_count - 1)
+                )
+                seat = await vv_service.repo.add_seat(
+                    layout_version_id=layout_id,
+                    section_id=section_id,
+                    row_id=row_obj.id,
+                    seat_label=seat_label,
+                    seat_code=seat_code,
+                    x_m=round(sx, 4),
+                    y_m=round(elev_m, 4),
+                    z_m=round(sz, 4),
+                    yaw_deg=yaw_deg,
+                    is_accessible=is_ada,
+                    restricted_view=is_restr,
+                    obstruction_note="Side column partial sightline" if is_restr else None,
+                )
+                all_seats.append(seat)
+        return all_seats
+
+    async def _create_auditorium_layout_for_venue(
+        *,
+        venue_id: str,
+        layout_name: str,
+        admission_mode: str,
+        bounds_json: Dict[str, float],
+        stage_z_m: float,
+        stage_dims: Dict[str, float],
+        include_balcony: bool,
+        include_side_wings: bool,
+        include_ga_lawn: bool,
+        section_prices: Dict[str, Decimal],
+    ) -> Optional[Any]:
+        if actor is None:
+            return None
         draft = await vv_service.create_layout_draft(
-            venue_id="venue-01",
+            venue_id=venue_id,
             current_user=actor,
-            name="The Vault Amphitheater — Standard Concert",
-            admission_mode="hybrid",
+            name=layout_name,
+            admission_mode=admission_mode,
             calibration_status="architectural_plan",
-            bounds_json={"width_m": 32.0, "depth_m": 36.0, "height_m": 12.0},
+            bounds_json=bounds_json,
         )
-        lvl = await vv_service.add_level(
+        lvl_main = await vv_service.add_level(
             layout_id=draft.id,
             current_user=actor,
-            name="Main Amphitheater",
+            name="Main Orchestra & Tiers",
             level_index=0,
             elevation_m=0.0,
         )
+        lvl_balc = None
+        if include_balcony:
+            lvl_balc = await vv_service.add_level(
+                layout_id=draft.id,
+                current_user=actor,
+                name="Upper Balcony",
+                level_index=1,
+                elevation_m=3.6,
+            )
+
         await vv_service.add_spatial_feature(
             layout_id=draft.id,
             current_user=actor,
             feature_type="stage",
-            name="Main Stage",
+            name="Main Performance Stage",
             x_m=0.0,
             y_m=0.0,
-            z_m=-7.5,
-            level_id=lvl.id,
-            dimensions_json={"width_m": 14.0, "depth_m": 6.0, "height_m": 1.0},
+            z_m=stage_z_m,
+            level_id=lvl_main.id,
+            dimensions_json=stage_dims,
         )
         await vv_service.add_spatial_feature(
             layout_id=draft.id,
             current_user=actor,
             feature_type="entrance",
-            name="South Entrance",
-            x_m=-10.0,
+            name="South Main Entrance",
+            x_m=-12.0,
             y_m=0.0,
-            z_m=12.0,
-            level_id=lvl.id,
-            dimensions_json={"width_m": 3.0, "depth_m": 1.5, "height_m": 2.5},
+            z_m=bounds_json["depth_m"] * 0.42,
+            level_id=lvl_main.id,
+            dimensions_json={"width_m": 3.2, "depth_m": 1.6, "height_m": 2.6},
         )
         await vv_service.add_spatial_feature(
             layout_id=draft.id,
             current_user=actor,
             feature_type="exit",
             name="East Exit",
-            x_m=10.0,
+            x_m=12.0,
             y_m=0.0,
-            z_m=12.0,
-            level_id=lvl.id,
-            dimensions_json={"width_m": 3.0, "depth_m": 1.5, "height_m": 2.5},
+            z_m=bounds_json["depth_m"] * 0.42,
+            level_id=lvl_main.id,
+            dimensions_json={"width_m": 3.2, "depth_m": 1.6, "height_m": 2.6},
         )
         await vv_service.add_spatial_feature(
             layout_id=draft.id,
             current_user=actor,
             feature_type="accessible_facility",
             name="Accessible Ramp",
-            x_m=-8.5,
+            x_m=-10.5,
             y_m=0.0,
-            z_m=2.0,
-            level_id=lvl.id,
-            dimensions_json={"width_m": 2.5, "depth_m": 2.5, "height_m": 1.0},
+            z_m=-2.0,
+            level_id=lvl_main.id,
+            dimensions_json={"width_m": 2.4, "depth_m": 2.4, "height_m": 1.0},
         )
 
+        # 1. Orchestra / Front Section (56 seats: 4 rows x 14)
+        orch_code = "ORCH" if include_balcony else "FRONT"
+        orch_name = "Orchestra Reserved" if include_balcony else "Front Orchestra"
         sec_orch = await vv_service.add_section(
             layout_id=draft.id,
             current_user=actor,
-            name="Orchestra Reserved",
-            code="ORCH",
+            name=orch_name,
+            code=orch_code,
             admission_type="reserved_seating",
-            capacity=10,
-            level_id=lvl.id,
+            capacity=56,
+            level_id=lvl_main.id,
             pricing_tier="gold",
-            default_price=Decimal("450.00"),
+            default_price=section_prices["orch"],
             is_accessible=True,
-            position_json={"x": 0.0, "y": 0.0, "z": 2.0, "rotation_deg": 0},
-            dimensions_json={"width_m": 12.0, "depth_m": 7.0, "height_m": 3.0},
+            position_json={"x": 0.0, "y": 0.0, "z": -4.4, "rotation_deg": 0},
+            dimensions_json={"width_m": 15.0, "depth_m": 6.0, "height_m": 3.0},
             display_order=1,
         )
-        await vv_service.generate_seating_row_and_seats(
+        await _populate_curved_rows(
             layout_id=draft.id,
-            current_user=actor,
             section_id=sec_orch.id,
-            row_label="A",
-            row_order=1,
-            seat_count=5,
-            starting_seat_number=1,
-            seat_spacing_m=1.2,
-            origin_x_m=0.0,
-            origin_z_m=0.5,
-            is_accessible=True,
-        )
-        row_b_res = await vv_service.generate_seating_row_and_seats(
-            layout_id=draft.id,
-            current_user=actor,
-            section_id=sec_orch.id,
-            row_label="B",
-            row_order=2,
-            seat_count=5,
-            starting_seat_number=1,
-            seat_spacing_m=1.2,
-            origin_x_m=0.0,
-            origin_z_m=2.5,
-            is_accessible=False,
-        )
-        # Mark seat B-5 as restricted view for realistic availability testing
-        last_seat = row_b_res["seats"][-1]
-        await vv_service.update_seat(
-            layout_id=draft.id,
-            seat_id=last_seat.id,
-            current_user=actor,
-            restricted_view=True,
-            obstruction_note="Side pillar partial obstruction",
+            section_code=orch_code,
+            row_specs=[
+                ("A", 1, 14, -6.5, 0.0, 0.88, 1.8),
+                ("B", 2, 14, -5.1, 0.14, 0.88, 1.8),
+                ("C", 3, 14, -3.7, 0.28, 0.88, 1.8),
+                ("D", 4, 14, -2.3, 0.42, 0.88, 1.8),
+            ],
+            stage_z_m=stage_z_m,
+            curve_strength=0.024,
+            ada_first_row_ends=True,
+            restricted_last_row_ends=True,
         )
 
-        sec_ga = await vv_service.add_section(
+        # 2. Central Tiered Section (48 seats: 4 rows x 12)
+        sec_cent = await vv_service.add_section(
             layout_id=draft.id,
             current_user=actor,
-            name="Lawn Standing GA",
-            code="GA-LAWN",
-            admission_type="general_admission",
-            capacity=20,
-            level_id=lvl.id,
+            name="Central Tiered",
+            code="CENT",
+            admission_type="reserved_seating",
+            capacity=48,
+            level_id=lvl_main.id,
             pricing_tier="silver",
-            default_price=Decimal("450.00"),
-            position_json={"x": 0.0, "y": 0.0, "z": 9.0, "rotation_deg": 0},
-            dimensions_json={"width_m": 14.0, "depth_m": 5.0, "height_m": 3.0},
+            default_price=section_prices["cent"],
+            is_accessible=False,
+            position_json={"x": 0.0, "y": 0.85, "z": 2.3, "rotation_deg": 0},
+            dimensions_json={"width_m": 14.0, "depth_m": 6.0, "height_m": 3.0},
             display_order=2,
         )
-        await vv_service.add_zone(
+        await _populate_curved_rows(
             layout_id=draft.id,
-            section_id=sec_ga.id,
-            current_user=actor,
-            name="Lawn Standing Zone",
-            zone_type="standing",
-            capacity=20,
-            area_sqm=25.0,
-            position_json={"x": 0.0, "y": 0.0, "z": 9.0, "rotation_deg": 0},
-            dimensions_json={"width_m": 14.0, "depth_m": 5.0},
+            section_id=sec_cent.id,
+            section_code="CENT",
+            row_specs=[
+                ("E", 5, 12, 0.2, 0.85, 0.92, 1.8),
+                ("F", 6, 12, 1.6, 1.05, 0.92, 1.8),
+                ("G", 7, 12, 3.0, 1.25, 0.92, 1.8),
+                ("H", 8, 12, 4.4, 1.45, 0.92, 1.8),
+            ],
+            stage_z_m=stage_z_m,
+            curve_strength=0.02,
         )
 
-        existing_pub = await vv_service.publish_layout(layout_id=draft.id, current_user=actor)
+        # 3. Optional Side Wings (24 seats: 12 Left + 12 Right)
+        if include_side_wings:
+            sec_side_l = await vv_service.add_section(
+                layout_id=draft.id,
+                current_user=actor,
+                name="Left Wing",
+                code="SIDE-L",
+                admission_type="reserved_seating",
+                capacity=12,
+                level_id=lvl_main.id,
+                pricing_tier="silver",
+                default_price=section_prices.get("side", section_prices["cent"]),
+                is_accessible=False,
+                position_json={"x": -10.5, "y": 0.45, "z": -2.0, "rotation_deg": -20},
+                dimensions_json={"width_m": 4.8, "depth_m": 4.8, "height_m": 3.0},
+                display_order=3,
+            )
+            await _populate_curved_rows(
+                layout_id=draft.id,
+                section_id=sec_side_l.id,
+                section_code="SIDE-L",
+                row_specs=[
+                    ("S1", 1, 4, -4.0, 0.4, 0.9, 0.0),
+                    ("S2", 2, 4, -2.2, 0.65, 0.9, 0.0),
+                    ("S3", 3, 4, -0.4, 0.9, 0.9, 0.0),
+                ],
+                stage_z_m=stage_z_m,
+                curve_strength=0.0,
+                x_offset_m=-10.5,
+            )
 
-    if existing_pub is not None and org_actor is not None:
-        ev1_row = (
-            await session.execute(
-                text("SELECT venue_layout_version_id FROM events WHERE id = 'evt-01'")
+            sec_side_r = await vv_service.add_section(
+                layout_id=draft.id,
+                current_user=actor,
+                name="Right Wing",
+                code="SIDE-R",
+                admission_type="reserved_seating",
+                capacity=12,
+                level_id=lvl_main.id,
+                pricing_tier="silver",
+                default_price=section_prices.get("side", section_prices["cent"]),
+                is_accessible=False,
+                position_json={"x": 10.5, "y": 0.45, "z": -2.0, "rotation_deg": 20},
+                dimensions_json={"width_m": 4.8, "depth_m": 4.8, "height_m": 3.0},
+                display_order=4,
             )
-        ).mappings().first()
-        if ev1_row and not ev1_row["venue_layout_version_id"]:
-            await vv_service.associate_layout_and_initialize_inventory(
-                event_id="evt-01",
-                layout_id=existing_pub.id,
-                current_user=org_actor,
-            )
-        ev8_row = (
-            await session.execute(
-                text("SELECT venue_layout_version_id FROM events WHERE id = 'evt-08'")
-            )
-        ).mappings().first()
-        if ev8_row and not ev8_row["venue_layout_version_id"]:
-            await vv_service.associate_layout_and_initialize_inventory(
-                event_id="evt-08",
-                layout_id=existing_pub.id,
-                current_user=org_actor,
+            await _populate_curved_rows(
+                layout_id=draft.id,
+                section_id=sec_side_r.id,
+                section_code="SIDE-R",
+                row_specs=[
+                    ("S1", 1, 4, -4.0, 0.4, 0.9, 0.0),
+                    ("S2", 2, 4, -2.2, 0.65, 0.9, 0.0),
+                    ("S3", 3, 4, -0.4, 0.9, 0.9, 0.0),
+                ],
+                stage_z_m=stage_z_m,
+                curve_strength=0.0,
+                x_offset_m=10.5,
             )
 
-    # 6. Published VenueView layouts for venue-02 (reserved), venue-03 (open-air GA), venue-04 (reserved)
-    async def _ensure_venue_layout(
+        # 4. Rear / Balcony Section (36 seats for balcony, or 24 rear seats)
+        if include_balcony and lvl_balc is not None:
+            sec_balc = await vv_service.add_section(
+                layout_id=draft.id,
+                current_user=actor,
+                name="Upper Balcony",
+                code="BALC",
+                admission_type="reserved_seating",
+                capacity=36,
+                level_id=lvl_balc.id,
+                pricing_tier="bronze",
+                default_price=section_prices.get("rear", section_prices["cent"]),
+                is_accessible=False,
+                position_json={"x": 0.0, "y": 3.7, "z": 9.4, "rotation_deg": 0},
+                dimensions_json={"width_m": 15.0, "depth_m": 5.5, "height_m": 3.0},
+                display_order=5,
+            )
+            await _populate_curved_rows(
+                layout_id=draft.id,
+                section_id=sec_balc.id,
+                section_code="BALC",
+                row_specs=[
+                    ("J", 9, 12, 7.8, 3.75, 0.94, 1.8),
+                    ("K", 10, 12, 9.2, 4.02, 0.94, 1.8),
+                    ("L", 11, 12, 10.6, 4.29, 0.94, 1.8),
+                ],
+                stage_z_m=stage_z_m,
+                curve_strength=0.018,
+            )
+        else:
+            sec_rear = await vv_service.add_section(
+                layout_id=draft.id,
+                current_user=actor,
+                name="Rear Terrace",
+                code="REAR",
+                admission_type="reserved_seating",
+                capacity=24,
+                level_id=lvl_main.id,
+                pricing_tier="bronze",
+                default_price=section_prices.get("rear", section_prices["cent"]),
+                is_accessible=False,
+                position_json={"x": 0.0, "y": 1.8, "z": 7.6, "rotation_deg": 0},
+                dimensions_json={"width_m": 14.0, "depth_m": 4.2, "height_m": 3.0},
+                display_order=5,
+            )
+            await _populate_curved_rows(
+                layout_id=draft.id,
+                section_id=sec_rear.id,
+                section_code="REAR",
+                row_specs=[
+                    ("J", 9, 12, 6.8, 1.8, 0.92, 1.8),
+                    ("K", 10, 12, 8.2, 2.05, 0.92, 1.8),
+                ],
+                stage_z_m=stage_z_m,
+                curve_strength=0.018,
+            )
+
+        # 5. Optional Rear GA Standing Zone (for hybrid venues like venue-01)
+        if include_ga_lawn:
+            sec_ga = await vv_service.add_section(
+                layout_id=draft.id,
+                current_user=actor,
+                name="Lawn Standing GA",
+                code="GA-LAWN",
+                admission_type="general_admission",
+                capacity=40,
+                level_id=lvl_main.id,
+                pricing_tier="silver",
+                default_price=section_prices.get("ga", section_prices["cent"]),
+                position_json={"x": 0.0, "y": 0.0, "z": 14.5, "rotation_deg": 0},
+                dimensions_json={"width_m": 16.0, "depth_m": 4.5, "height_m": 3.0},
+                display_order=6,
+            )
+            await vv_service.add_zone(
+                layout_id=draft.id,
+                section_id=sec_ga.id,
+                current_user=actor,
+                name="Rear Promenade GA",
+                zone_type="standing",
+                capacity=40,
+                area_sqm=72.0,
+                position_json={"x": 0.0, "y": 0.0, "z": 14.5, "rotation_deg": 0},
+                dimensions_json={"width_m": 16.0, "depth_m": 4.5},
+            )
+
+        return await vv_service.publish_layout(layout_id=draft.id, current_user=actor)
+
+    async def _upgrade_event_to_layout_if_needed(
         *,
         venue_id: str,
         layout_name: str,
         admission_mode: str,
-        section_name: str,
-        section_code: str,
-        capacity: int,
-        price: Decimal,
-        event_ids: list[str],
-    ) -> None:
+        bounds_json: Dict[str, float],
+        stage_z_m: float,
+        stage_dims: Dict[str, float],
+        include_balcony: bool,
+        include_side_wings: bool,
+        include_ga_lawn: bool,
+        section_prices: Dict[str, Decimal],
+        event_ids: List[str],
+    ) -> Optional[Any]:
         if actor is None or org_actor is None:
-            return
+            return None
         pub = await vv_service.repo.get_latest_published_layout(venue_id)
-        if pub is None:
-            d = await vv_service.create_layout_draft(
+        if pub is not None:
+            existing_seats = await vv_service.repo.list_seats(pub.id)
+            if len(existing_seats) < 100:
+                pub = await _create_auditorium_layout_for_venue(
+                    venue_id=venue_id,
+                    layout_name=layout_name,
+                    admission_mode=admission_mode,
+                    bounds_json=bounds_json,
+                    stage_z_m=stage_z_m,
+                    stage_dims=stage_dims,
+                    include_balcony=include_balcony,
+                    include_side_wings=include_side_wings,
+                    include_ga_lawn=include_ga_lawn,
+                    section_prices=section_prices,
+                )
+        else:
+            pub = await _create_auditorium_layout_for_venue(
                 venue_id=venue_id,
-                current_user=actor,
-                name=layout_name,
+                layout_name=layout_name,
                 admission_mode=admission_mode,
+                bounds_json=bounds_json,
+                stage_z_m=stage_z_m,
+                stage_dims=stage_dims,
+                include_balcony=include_balcony,
+                include_side_wings=include_side_wings,
+                include_ga_lawn=include_ga_lawn,
+                section_prices=section_prices,
+            )
+
+        if pub is None:
+            return None
+
+        new_seats = await vv_service.repo.list_seats(pub.id)
+        new_seat_by_code = {s.seat_code: s for s in new_seats}
+
+        for eid in event_ids:
+            ev_row = (
+                await session.execute(
+                    text("SELECT venue_layout_version_id FROM events WHERE id = :eid"),
+                    {"eid": eid},
+                )
+            ).mappings().first()
+            if not ev_row:
+                continue
+            cur_lid = ev_row["venue_layout_version_id"]
+            if cur_lid == pub.id:
+                continue
+
+            # Preserve existing reserved/held seat codes when upgrading a small demo layout
+            preserved_statuses: Dict[str, Tuple[str, Optional[str], Optional[str]]] = {}
+            if cur_lid:
+                old_inv_rows = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT vs.seat_code, esi.status, esi.booking_id, esi.hold_id
+                            FROM event_seat_inventory esi
+                            JOIN venue_seats vs ON vs.id = esi.seat_id
+                            WHERE esi.event_id = :eid AND esi.status IN ('reserved', 'held')
+                            """
+                        ),
+                        {"eid": eid},
+                    )
+                ).mappings().all()
+                for r in old_inv_rows:
+                    preserved_statuses[r["seat_code"]] = (r["status"], r["booking_id"], r["hold_id"])
+
+                await session.execute(
+                    text("DELETE FROM event_seat_inventory WHERE event_id = :eid"),
+                    {"eid": eid},
+                )
+                await session.execute(
+                    text("DELETE FROM event_inventory_sections WHERE event_id = :eid"),
+                    {"eid": eid},
+                )
+
+            await vv_service.associate_layout_and_initialize_inventory(
+                event_id=eid,
+                layout_id=pub.id,
+                current_user=org_actor,
+            )
+
+            # Re-apply preserved reserved/held states onto matching seat codes
+            for scode, (st_status, b_id, h_id) in preserved_statuses.items():
+                target_seat = new_seat_by_code.get(scode)
+                if target_seat is None:
+                    continue
+                await session.execute(
+                    text(
+                        """
+                        UPDATE event_seat_inventory
+                        SET status = :st, booking_id = :bid, hold_id = :hid, updated_at = NOW()
+                        WHERE event_id = :eid AND seat_id = :sid
+                        """
+                    ),
+                    {"st": st_status, "bid": b_id, "hid": h_id, "eid": eid, "sid": target_seat.id},
+                )
+                if st_status == "reserved":
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE event_inventory_sections
+                            SET available_capacity = GREATEST(0, available_capacity - 1),
+                                reserved_capacity = reserved_capacity + 1,
+                                updated_at = NOW()
+                            WHERE event_id = :eid AND section_id = :sec_id
+                            """
+                        ),
+                        {"eid": eid, "sec_id": target_seat.section_id},
+                    )
+                elif st_status == "held":
+                    await session.execute(
+                        text(
+                            """
+                            UPDATE event_inventory_sections
+                            SET available_capacity = GREATEST(0, available_capacity - 1),
+                                held_capacity = held_capacity + 1,
+                                updated_at = NOW()
+                            WHERE event_id = :eid AND section_id = :sec_id
+                            """
+                        ),
+                        {"eid": eid, "sec_id": target_seat.section_id},
+                    )
+        return pub
+
+    existing_pub = await _upgrade_event_to_layout_if_needed(
+        venue_id="venue-01",
+        layout_name="The Vault Amphitheater — Grand Concert Hall",
+        admission_mode="hybrid",
+        bounds_json={"width_m": 36.0, "depth_m": 42.0, "height_m": 14.0},
+        stage_z_m=-13.0,
+        stage_dims={"width_m": 16.0, "depth_m": 7.0, "height_m": 1.1},
+        include_balcony=True,
+        include_side_wings=True,
+        include_ga_lawn=True,
+        section_prices={
+            "orch": Decimal("450.00"),
+            "cent": Decimal("350.00"),
+            "side": Decimal("300.00"),
+            "rear": Decimal("250.00"),
+            "ga": Decimal("200.00"),
+        },
+        event_ids=["evt-01", "evt-08"],
+    )
+
+    await _upgrade_event_to_layout_if_needed(
+        venue_id="venue-02",
+        layout_name="Heritage Mill Loft — Studio Auditorium",
+        admission_mode="reserved_seating",
+        bounds_json={"width_m": 32.0, "depth_m": 34.0, "height_m": 12.0},
+        stage_z_m=-12.5,
+        stage_dims={"width_m": 14.0, "depth_m": 6.0, "height_m": 1.0},
+        include_balcony=False,
+        include_side_wings=False,
+        include_ga_lawn=False,
+        section_prices={
+            "orch": Decimal("600.00"),
+            "cent": Decimal("500.00"),
+            "rear": Decimal("400.00"),
+        },
+        event_ids=["evt-02", "evt-03"],
+    )
+
+    await _upgrade_event_to_layout_if_needed(
+        venue_id="venue-04",
+        layout_name="Acoustic Cellar — Intimate Amphitheater",
+        admission_mode="reserved_seating",
+        bounds_json={"width_m": 32.0, "depth_m": 34.0, "height_m": 12.0},
+        stage_z_m=-12.5,
+        stage_dims={"width_m": 13.0, "depth_m": 5.5, "height_m": 1.0},
+        include_balcony=False,
+        include_side_wings=False,
+        include_ga_lawn=False,
+        section_prices={
+            "orch": Decimal("750.00"),
+            "cent": Decimal("600.00"),
+            "rear": Decimal("500.00"),
+        },
+        event_ids=["evt-04", "evt-06"],
+    )
+
+    # 6. Published VenueView layout for venue-03 (open-air GA)
+    if actor is not None and org_actor is not None:
+        pub3 = await vv_service.repo.get_latest_published_layout("venue-03")
+        if pub3 is None:
+            d3 = await vv_service.create_layout_draft(
+                venue_id="venue-03",
+                current_user=actor,
+                name="Sunken Garden Pavilion — Open-Air Lawn",
+                admission_mode="general_admission",
                 bounds_json={"width_m": 28.0, "depth_m": 30.0, "height_m": 10.0},
             )
-            lvl = await vv_service.add_level(
-                layout_id=d.id,
+            lvl3 = await vv_service.add_level(
+                layout_id=d3.id,
                 current_user=actor,
                 name="Main Level",
                 level_index=0,
                 elevation_m=0.0,
             )
             await vv_service.add_spatial_feature(
-                layout_id=d.id,
+                layout_id=d3.id,
                 current_user=actor,
                 feature_type="stage",
                 name="Performance Stage",
                 x_m=0.0,
                 y_m=0.0,
                 z_m=-7.0,
-                level_id=lvl.id,
+                level_id=lvl3.id,
                 dimensions_json={"width_m": 12.0, "depth_m": 5.0, "height_m": 1.0},
             )
-            sec = await vv_service.add_section(
-                layout_id=d.id,
+            sec3 = await vv_service.add_section(
+                layout_id=d3.id,
                 current_user=actor,
-                name=section_name,
-                code=section_code,
-                admission_type=admission_mode,
-                capacity=capacity,
-                level_id=lvl.id,
+                name="Open-Air Terraced Lawn",
+                code="LAWN-GA",
+                admission_type="general_admission",
+                capacity=250,
+                level_id=lvl3.id,
                 pricing_tier="standard",
-                default_price=price,
+                default_price=Decimal("0.00"),
                 is_accessible=True,
                 position_json={"x": 0.0, "y": 0.0, "z": 2.0, "rotation_deg": 0},
                 dimensions_json={"width_m": 14.0, "depth_m": 8.0, "height_m": 3.0},
                 display_order=1,
             )
-            if admission_mode == "reserved_seating":
-                await vv_service.generate_seating_row_and_seats(
-                    layout_id=d.id,
-                    current_user=actor,
-                    section_id=sec.id,
-                    row_label="A",
-                    row_order=1,
-                    seat_count=min(capacity, 5),
-                    starting_seat_number=1,
-                    seat_spacing_m=1.2,
-                    origin_x_m=0.0,
-                    origin_z_m=0.5,
-                    is_accessible=True,
-                )
-                if capacity > 5:
-                    await vv_service.generate_seating_row_and_seats(
-                        layout_id=d.id,
-                        current_user=actor,
-                        section_id=sec.id,
-                        row_label="B",
-                        row_order=2,
-                        seat_count=min(capacity - 5, 5),
-                        starting_seat_number=1,
-                        seat_spacing_m=1.2,
-                        origin_x_m=0.0,
-                        origin_z_m=2.5,
-                        is_accessible=False,
-                    )
-            else:
-                await vv_service.add_zone(
-                    layout_id=d.id,
-                    section_id=sec.id,
-                    current_user=actor,
-                    name=f"{section_name} Zone",
-                    zone_type="standing",
-                    capacity=capacity,
-                    area_sqm=120.0,
-                    position_json={"x": 0.0, "y": 0.0, "z": 2.5, "rotation_deg": 0},
-                    dimensions_json={"width_m": 14.0, "depth_m": 8.0},
-                )
-            pub = await vv_service.publish_layout(layout_id=d.id, current_user=actor)
+            await vv_service.add_zone(
+                layout_id=d3.id,
+                section_id=sec3.id,
+                current_user=actor,
+                name="Open-Air Terraced Lawn Zone",
+                zone_type="standing",
+                capacity=250,
+                area_sqm=120.0,
+                position_json={"x": 0.0, "y": 0.0, "z": 2.5, "rotation_deg": 0},
+                dimensions_json={"width_m": 14.0, "depth_m": 8.0},
+            )
+            pub3 = await vv_service.publish_layout(layout_id=d3.id, current_user=actor)
 
-        if pub is not None:
-            for eid in event_ids:
+        if pub3 is not None:
+            for eid in ["evt-05", "evt-07"]:
                 row = (
                     await session.execute(
                         text("SELECT venue_layout_version_id FROM events WHERE id = :eid"),
@@ -864,39 +1231,8 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
                 if row and not row["venue_layout_version_id"]:
                     await vv_service.associate_layout_and_initialize_inventory(
                         event_id=eid,
-                        layout_id=pub.id,
+                        layout_id=pub3.id,
                         current_user=org_actor,
                     )
-
-    await _ensure_venue_layout(
-        venue_id="venue-02",
-        layout_name="Heritage Mill Loft — Studio Seating",
-        admission_mode="reserved_seating",
-        section_name="Main Loft Seating",
-        section_code="MAIN",
-        capacity=10,
-        price=Decimal("600.00"),
-        event_ids=["evt-02", "evt-03"],
-    )
-    await _ensure_venue_layout(
-        venue_id="venue-03",
-        layout_name="Sunken Garden Pavilion — Open-Air Lawn",
-        admission_mode="general_admission",
-        section_name="Open-Air Terraced Lawn",
-        section_code="LAWN-GA",
-        capacity=250,
-        price=Decimal("0.00"),
-        event_ids=["evt-05", "evt-07"],
-    )
-    await _ensure_venue_layout(
-        venue_id="venue-04",
-        layout_name="Acoustic Cellar — Intimate Cabaret",
-        admission_mode="reserved_seating",
-        section_name="Cellar Seating",
-        section_code="CELLAR",
-        capacity=10,
-        price=Decimal("750.00"),
-        event_ids=["evt-04", "evt-06"],
-    )
 
     return {"seeded": True, "published_layout_id": existing_pub.id if existing_pub else None}

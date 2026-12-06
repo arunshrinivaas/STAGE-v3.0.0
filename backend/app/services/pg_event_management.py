@@ -550,6 +550,19 @@ class PostgresEventManagementService:
                 "timestamp": _utc_iso_now(),
             },
         )
+        if any(f in {"date", "time", "venue_id", "venue_name", "city", "neighborhood"} for f in changed_fields):
+            try:
+                from app.services.pg_journey_coordinator import JourneyCoordinator
+                async with self.session.begin_nested():
+                    await JourneyCoordinator(self.session).sync_event_changes(
+                        event_id=event_id,
+                        new_date=updated.date if "date" in changed_fields else None,
+                        new_time=updated.time if "time" in changed_fields else None,
+                        new_venue_name=updated.venue_name if ("venue_name" in changed_fields or "venue_id" in changed_fields) else None,
+                        change_reason=payload.reason or "Organiser updated event schedule or venue",
+                    )
+            except Exception as j_exc:
+                logger.warning("Journey sync failed for event %s: %s", event_id, j_exc)
         return _serialize_event(updated)
 
     async def set_publish_state(
@@ -845,6 +858,17 @@ class PostgresEventManagementService:
                 "timestamp": _utc_iso_now(),
             },
         )
+        try:
+            from app.services.pg_journey_coordinator import JourneyCoordinator
+            async with self.session.begin_nested():
+                coord = JourneyCoordinator(self.session)
+                for j in await coord.repo.list_for_event(event_id):
+                    await coord.cancel_journey(
+                        booking_id=j["booking_id"],
+                        reason=f"Event cancelled by organiser: {reason}",
+                    )
+        except Exception as j_exc:
+            logger.warning("Journey cancellation sync failed for event %s: %s", event_id, j_exc)
         return _serialize_event(updated)
 
     async def get_event_history(
