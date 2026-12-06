@@ -62,6 +62,33 @@ class Settings(BaseModel):
         default_factory=lambda: max(1.0, min(30.0, float(os.getenv("TRAVEL_PROVIDER_TIMEOUT_SECONDS", "6.0"))))
     )
 
+    # Gmail OAuth2 & Encrypted Token Storage (Task 21C / 25.7.2)
+    google_oauth_client_id: Optional[str] = Field(
+        default_factory=lambda: (os.getenv("GOOGLE_OAUTH_CLIENT_ID") or "").strip() or None
+    )
+    google_oauth_client_secret: Optional[str] = Field(
+        default_factory=lambda: (os.getenv("GOOGLE_OAUTH_CLIENT_SECRET") or "").strip() or None
+    )
+    stage_token_encryption_key: Optional[str] = Field(
+        default_factory=lambda: (os.getenv("STAGE_TOKEN_ENCRYPTION_KEY") or "").strip() or None
+    )
+    allowed_oauth_redirect_uris: list[str] = Field(
+        default_factory=lambda: [
+            item.strip()
+            for item in os.getenv(
+                "ALLOWED_OAUTH_REDIRECT_URIS",
+                "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000",
+            ).split(",")
+            if item.strip()
+        ]
+    )
+    gmail_api_timeout_seconds: float = Field(
+        default_factory=lambda: max(2.0, min(60.0, float(os.getenv("GMAIL_API_TIMEOUT_SECONDS", "15.0"))))
+    )
+    gmail_max_retries: int = Field(
+        default_factory=lambda: max(0, min(5, int(os.getenv("GMAIL_MAX_RETRIES", "2"))))
+    )
+
     # Redis Venue Search Cache
     redis_url: str = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
     redis_required: bool = os.getenv("REDIS_REQUIRED", "false").lower() in ("true", "1", "yes")

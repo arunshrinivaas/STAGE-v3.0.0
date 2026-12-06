@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "@/services/api";
+import { initiateGmailOAuth } from "@/lib/gmailOAuth";
 import {
   AgenticApproval,
   AgenticPolicy,
@@ -809,6 +810,17 @@ export default function AiCommandCentrePage() {
                 </p>
               )}
             </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await initiateGmailOAuth({ returnPath: "/dashboard/command" });
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#191817] hover:bg-[#C85A32] text-white text-xs font-semibold"
+            >
+              {comms && comms.accounts.some((a) => a.status === "CONNECTED")
+                ? "Reconnect Gmail"
+                : "Connect Gmail"}
+            </button>
           </div>
 
           <div className="bg-white border border-black/10 rounded-xl p-5 space-y-3">

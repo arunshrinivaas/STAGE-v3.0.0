@@ -43,7 +43,7 @@ from app.services.pg_agentic_orchestrator import (
     dispatch_task_background,
 )
 from app.services.pg_agentic_policy import PolicyEngineService
-from app.services.pg_auth import get_pg_db_required, require_pg_role
+from app.services.pg_auth import get_pg_current_user, get_pg_db_required, require_pg_role
 from app.services.pg_civic_permission_service import CivicPermissionService
 from app.services.pg_comms_engine import AutonomousCommsService
 from app.services.pg_scheduling_engine import AutonomousSchedulingService
@@ -431,10 +431,19 @@ async def list_agentic_comms_v3(
     )
 
 
+@router.get("/comms/accounts", response_model=List[CommunicationAccountPublicRecord])
+async def list_my_comms_accounts_v3(
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> List[CommunicationAccountPublicRecord]:
+    svc = AutonomousCommsService(session)
+    return await svc.comms_repo.list_accounts_for_user(current_user.id)
+
+
 @router.post("/comms/oauth/gmail/start")
 async def start_gmail_oauth_v3(
     payload: GmailOAuthStartRequest,
-    current_user: UserRecord = Depends(_require_agentic_operator),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, str]:
     svc = AutonomousCommsService(session)
@@ -444,7 +453,7 @@ async def start_gmail_oauth_v3(
 @router.post("/comms/oauth/gmail/callback", response_model=CommunicationAccountPublicRecord)
 async def complete_gmail_oauth_v3(
     payload: GmailOAuthCallbackRequest,
-    current_user: UserRecord = Depends(_require_agentic_operator),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CommunicationAccountPublicRecord:
     svc = AutonomousCommsService(session)
@@ -589,7 +598,7 @@ async def prepare_civic_correspondence_v3(
 @router.delete("/comms/accounts/{account_id}", response_model=CommunicationAccountPublicRecord)
 async def revoke_comms_account_v3(
     account_id: str,
-    current_user: UserRecord = Depends(_require_agentic_operator),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> CommunicationAccountPublicRecord:
     svc = AutonomousCommsService(session)

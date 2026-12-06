@@ -17,7 +17,14 @@ from fastapi import HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.repositories.agentic_comms import AgenticCommsRepository
 from app.repositories.journeys import JourneyRepository, compute_payload_hash
+from app.repositories.users import UserRepository
+from app.services.pg_comms_engine import (
+    AutonomousCommsService,
+    EmailProviderProtocol,
+    compute_message_content_hash,
+)
 from app.services.travel_intelligence import TravelIntelligenceService
 from app.ucg.gateway import ucg_gateway
 from daemon.adapters.macos_maps import AppleMapsAdapter
@@ -25,6 +32,10 @@ from daemon.adapters.macos_maps import AppleMapsAdapter
 logger = logging.getLogger("pg_journey_coordinator")
 
 AdapterDispatcher = Callable[[str, str, str, Dict[str, Any]], Awaitable[Dict[str, Any]]]
+
+
+class _UncertainOutcomeDispatchError(Exception):
+    """Raised when Gmail send outcome is uncertain and automatic resend must be blocked."""
 
 
 def _parse_event_window(date_str: str, time_str: str) -> tuple[datetime, datetime]:
@@ -82,11 +93,13 @@ class JourneyCoordinator:
         *,
         adapter_dispatcher: Optional[AdapterDispatcher] = None,
         travel_service: Optional[TravelIntelligenceService] = None,
+        email_provider: Optional[EmailProviderProtocol] = None,
     ) -> None:
         self.session = session
         self.repo = JourneyRepository(session)
         self._custom_dispatcher = adapter_dispatcher
         self.travel_service = travel_service or TravelIntelligenceService()
+        self._email_provider = email_provider
 
     # ------------------------------------------------------------------
     # Internal UCG / Adapter / Gmail Dispatcher
@@ -115,15 +128,46 @@ class JourneyCoordinator:
             adapter = AppleMapsAdapter(mock_mode=True)
             return await adapter.prepare_route(payload)
 
-        # Gmail dispatch via existing PostgreSQL Communications Engine when configured
+        # Real Gmail dispatch via hardened PostgreSQL AutonomousCommsService
         if target_app == "gmail":
-            return {
-                "status": "prepared_for_comms",
-                "external_id": f"gmail-msg-{uuid.uuid4().hex[:10]}",
-                "recipient": payload.get("to_email"),
-                "subject": payload.get("subject"),
-                "content_hash": compute_payload_hash(payload),
-            }
+            comms = AutonomousCommsService(self.session, provider=self._email_provider)
+            owner = await UserRepository(self.session).get_by_id(user_id)
+            if owner is None:
+                raise PermissionError("Journey owner user account not found.")
+
+            acct = await comms.comms_repo.get_active_account_for_user(user_id)
+            if acct is None or acct.status != "CONNECTED" or not acct.encrypted_access_token:
+                raise PermissionError(
+                    "No connected Gmail OAuth account found. Connect your Gmail account to send this email."
+                )
+
+            comm_msg_id = str(payload.get("communication_message_id") or "").strip()
+            if not comm_msg_id:
+                raise RuntimeError("Missing communication_message_id on Gmail journey action.")
+
+            sent_msg = await comms.dispatch_message(message_id=comm_msg_id, current_user=owner)
+            if sent_msg.status == "SENT" and sent_msg.provider_message_id:
+                return {
+                    "status": "SENT",
+                    "external_id": sent_msg.provider_message_id,
+                    "provider_thread_id": sent_msg.provider_thread_id,
+                    "communication_message_id": sent_msg.id,
+                    "recipient": sent_msg.recipient_email,
+                    "subject": sent_msg.subject,
+                }
+            if sent_msg.status == "UNKNOWN_OUTCOME":
+                raise _UncertainOutcomeDispatchError(
+                    sent_msg.last_error
+                    or "Gmail send outcome uncertain after timeout; automatic resend blocked."
+                )
+            if sent_msg.status == "FAILED":
+                refreshed_acct = await comms.comms_repo.get_account_internal(acct.id)
+                if refreshed_acct is not None and refreshed_acct.status in ("REVOKED", "EXPIRED"):
+                    raise PermissionError(
+                        sent_msg.last_error or "Gmail OAuth access revoked or expired. Reconnect Gmail."
+                    )
+                raise RuntimeError(sent_msg.last_error or "Gmail dispatch failed.")
+            raise RuntimeError(sent_msg.last_error or f"Gmail dispatch ended with status '{sent_msg.status}'.")
 
         # Local macOS apps (calendar, reminders, notes) via UCG WebSocket if device is online
         active_dev = ucg_gateway.get_first_active_device_for_user(user_id)
@@ -426,30 +470,24 @@ class JourneyCoordinator:
             }
         )
 
-        await self.repo.upsert_action(
-            {
-                "journey_id": jid,
-                "booking_id": bid,
-                "user_id": user_id,
-                "target_app": "gmail",
-                "operation_type": "send_email",
-                "specialist_agent": "communications_agent",
-                "title": f"Send Booking Confirmation Email ({bcode})",
-                "preview_summary": f"Email itinerary & pass details to {b_row['attendee_email']}.",
-                "idempotency_key": f"{bid}:gmail:send_email",
-                "requires_external_email": True,
-                "payload_json": {
-                    "to_email": b_row["attendee_email"],
-                    "subject": f"STAGE Booking Confirmed: {b_row['event_title']} ({bcode})",
-                    "body": (
-                        f"Your booking {bcode} for {b_row['event_title']} is confirmed.\n"
-                        f"Venue: {venue_address}\n"
-                        f"Start: {start_dt.isoformat()}\n"
-                        f"Route: {route_info['apple_maps_url']}"
-                    ),
-                    "booking_code": bcode,
-                },
-            }
+        await self._prepare_journey_gmail_action(
+            journey_id=jid,
+            booking_id=bid,
+            user_id=user_id,
+            event_id=b_row["event_id"],
+            booking_code=bcode,
+            recipient_email=b_row["attendee_email"],
+            recipient_name=u_row["name"] or b_row["attendee_email"],
+            title=f"Send Booking Confirmation Email ({bcode})",
+            preview_summary=f"Email itinerary & pass details to {b_row['attendee_email']}.",
+            subject=f"STAGE Booking Confirmed: {b_row['event_title']} ({bcode})",
+            body_text=(
+                f"Your booking {bcode} for {b_row['event_title']} is confirmed.\n"
+                f"Venue: {venue_address}\n"
+                f"Start: {start_dt.isoformat()}\n"
+                f"Route: {route_info['apple_maps_url']}"
+            ),
+            idempotency_key=f"{bid}:gmail:send_email",
         )
 
         await self.repo.add_audit_log(
@@ -516,10 +554,28 @@ class JourneyCoordinator:
             }
         )
 
+        comms = AutonomousCommsService(self.session, provider=self._email_provider)
         for act in actions:
-            if act["status"] in ("COMPLETED", "CANCELLED"):
+            if act["status"] in ("COMPLETED", "CANCELLED", "UNKNOWN_OUTCOME"):
                 continue
             if act["id"] in approved_set:
+                if act["target_app"] == "gmail":
+                    appr_id = (act.get("payload_json") or {}).get("communication_approval_id")
+                    if appr_id:
+                        appr = await comms.agentic_repo.get_approval(str(appr_id))
+                        if appr is not None and appr.user_id == user_id and appr.status == "PENDING":
+                            await comms.agentic_repo.decide_approval(
+                                approval_id=appr.id,
+                                status="APPROVED",
+                                decided_by=user_id,
+                                decision_note=f"Consolidated journey approval {approval['id']}",
+                            )
+                            comm_msg_id = (act.get("payload_json") or {}).get("communication_message_id")
+                            if comm_msg_id:
+                                await comms.comms_repo.update_message(
+                                    message_id=str(comm_msg_id),
+                                    status="APPROVED",
+                                )
                 await self.repo.update_action(
                     act["id"],
                     {"approved_by_user": True, "approval_id": approval["id"], "status": "APPROVED"},
@@ -617,6 +673,19 @@ class JourneyCoordinator:
                     actor=act["specialist_agent"],
                     message=f"{act['target_app']} {act['operation_type']} completed (external ID: {ext_id}).",
                 )
+            except _UncertainOutcomeDispatchError as u_err:
+                await self.repo.update_action(
+                    act["id"],
+                    {"status": "UNKNOWN_OUTCOME", "error_message": str(u_err)},
+                )
+                await self.repo.add_audit_log(
+                    journey_id=journey["id"],
+                    user_id=user_id,
+                    action_id=act["id"],
+                    event_type="action.unknown_outcome",
+                    actor=act["specialist_agent"],
+                    message=str(u_err),
+                )
             except PermissionError as p_err:
                 await self.repo.update_action(
                     act["id"],
@@ -656,7 +725,7 @@ class JourneyCoordinator:
         # Compute overall journey status
         refreshed_actions = await self.repo.list_actions(journey["id"])
         statuses = {a["status"] for a in refreshed_actions}
-        if statuses & {"RETRY_PENDING", "FAILED", "REQUIRES_PERMISSION"}:
+        if statuses & {"RETRY_PENDING", "FAILED", "REQUIRES_PERMISSION", "UNKNOWN_OUTCOME"}:
             final_status = "PARTIAL_ATTENTION"
         else:
             final_status = "SYNCHRONIZED"
@@ -691,13 +760,133 @@ class JourneyCoordinator:
             raise HTTPException(status_code=404, detail="Journey not found.")
         return await self._execute_approved_actions(journey["id"], user_id)
 
+    async def _prepare_journey_gmail_action(
+        self,
+        *,
+        journey_id: str,
+        booking_id: str,
+        user_id: str,
+        event_id: Optional[str],
+        booking_code: str,
+        recipient_email: str,
+        recipient_name: str,
+        title: str,
+        preview_summary: str,
+        subject: str,
+        body_text: str,
+        idempotency_key: str,
+    ) -> Dict[str, Any]:
+        """Prepare a journey Gmail action backed by AutonomousCommsService + mandatory approval."""
+        existing_act = (
+            await self.session.execute(
+                text("SELECT * FROM journey_actions WHERE idempotency_key = :ik LIMIT 1"),
+                {"ik": idempotency_key},
+            )
+        ).mappings().first()
+        if existing_act is not None:
+            return dict(existing_act)
+
+        owner = await UserRepository(self.session).get_by_id(user_id)
+        if owner is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Journey owner not found.")
+
+        comms = AutonomousCommsService(self.session, provider=self._email_provider)
+        task_idem = f"journey-comms:{journey_id}"
+        task = await comms.agentic_repo.get_task_by_idempotency(user_id=user_id, idempotency_key=task_idem)
+        if task is None:
+            task = await comms.agentic_repo.create_task(
+                user_id=user_id,
+                title=f"Journey Communications ({booking_code})",
+                objective=f"Coordinate approved Gmail notifications for booking {booking_code}.",
+                idempotency_key=task_idem,
+            )
+        steps = await comms.agentic_repo.list_steps(task.id)
+        if steps:
+            step = steps[0]
+        else:
+            step = await comms.agentic_repo.create_step(
+                task_id=task.id,
+                step_order=1,
+                title="External Email Dispatch",
+                description="Send approved journey email via user Gmail OAuth account.",
+                specialist_agent="communications",
+                action_category="external_email_send",
+            )
+
+        draft = await comms.prepare_draft(
+            current_user=owner,
+            recipient_type="other",
+            recipient_name=recipient_name,
+            recipient_email=recipient_email,
+            subject=subject,
+            body_text=body_text,
+            task_id=task.id,
+            step_id=step.id,
+            event_id=event_id,
+            action_category="external_email_send",
+            idempotency_key=idempotency_key,
+        )
+        content_hash = compute_message_content_hash(
+            recipient_email=draft.recipient_email,
+            subject=draft.subject,
+            body_text=draft.body_text,
+            attachments=draft.attachments_json,
+        )
+        return await self.repo.upsert_action(
+            {
+                "journey_id": journey_id,
+                "booking_id": booking_id,
+                "user_id": user_id,
+                "target_app": "gmail",
+                "operation_type": "send_email",
+                "specialist_agent": "communications_agent",
+                "title": title,
+                "preview_summary": preview_summary,
+                "idempotency_key": idempotency_key,
+                "requires_external_email": True,
+                "approved_by_user": False,
+                "status": "PENDING_APPROVAL",
+                "payload_json": {
+                    "to_email": recipient_email,
+                    "subject": subject,
+                    "body": body_text,
+                    "booking_code": booking_code,
+                    "communication_message_id": draft.id,
+                    "communication_approval_id": draft.approval_id,
+                    "content_hash": content_hash,
+                },
+            }
+        )
+
     async def revoke_consent(self, *, journey_id: str, user_id: str) -> Dict[str, Any]:
         journey = await self.repo.get_by_booking(journey_id)
         if not journey or journey["user_id"] != user_id:
             raise HTTPException(status_code=404, detail="Journey not found.")
         await self.repo.revoke_approvals(journey["id"], user_id)
+        comms = AutonomousCommsService(self.session, provider=self._email_provider)
         for act in await self.repo.list_actions(journey["id"]):
             if act["status"] in ("PENDING_APPROVAL", "APPROVED", "RETRY_PENDING", "REQUIRES_PERMISSION"):
+                if act["target_app"] == "gmail":
+                    payload = act.get("payload_json") or {}
+                    appr_id = payload.get("communication_approval_id")
+                    if appr_id:
+                        appr = await comms.agentic_repo.get_approval(str(appr_id))
+                        if appr is not None and appr.user_id == user_id and appr.status in ("PENDING", "APPROVED"):
+                            await comms.agentic_repo.decide_approval(
+                                approval_id=appr.id,
+                                status="REJECTED",
+                                decided_by=user_id,
+                                decision_note="Journey consent revoked by user",
+                            )
+                    comm_msg_id = payload.get("communication_message_id")
+                    if comm_msg_id:
+                        cmsg = await comms.comms_repo.get_message(str(comm_msg_id))
+                        if cmsg is not None and cmsg.status not in ("SENT", "SENDING", "UNKNOWN_OUTCOME"):
+                            await comms.comms_repo.update_message(
+                                message_id=cmsg.id,
+                                status="CANCELLED",
+                                last_error="Journey consent revoked by user.",
+                            )
                 await self.repo.update_action(act["id"], {"approved_by_user": False, "status": "CANCELLED"})
         await self.repo.add_audit_log(
             journey_id=journey["id"],
@@ -950,35 +1139,56 @@ class JourneyCoordinator:
                     },
                 }
             )
-            email_auto = not bool(policy.get("require_email_approval", True))
+            # External emails on schedule/venue changes ALWAYS require explicit user approval
+            b_row = (
+                await self.session.execute(
+                    text("SELECT attendee_email, attendee_name FROM bookings WHERE id = :bid LIMIT 1"),
+                    {"bid": j["booking_id"]},
+                )
+            ).mappings().first()
             u_row = (
                 await self.session.execute(
-                    text("SELECT email FROM users WHERE id = :uid"),
+                    text("SELECT name, email FROM users WHERE id = :uid LIMIT 1"),
                     {"uid": j["user_id"]},
                 )
             ).mappings().first()
-            await self.repo.upsert_action(
-                {
-                    "journey_id": j["id"],
-                    "booking_id": j["booking_id"],
-                    "user_id": j["user_id"],
-                    "target_app": "gmail",
-                    "operation_type": "send_email",
-                    "specialist_agent": "communications_agent",
-                    "title": f"Send Schedule/Venue Update Email ({j['booking_code']})",
-                    "preview_summary": f"Notify attendee of updated time/venue for {j['event_title']}.",
-                    "idempotency_key": f"{j['booking_id']}:gmail:update:{change_token}",
-                    "requires_external_email": True,
-                    "approved_by_user": email_auto,
-                    "status": "APPROVED" if email_auto else "PENDING_APPROVAL",
-                    "payload_json": {
-                        "to_email": u_row["email"] if u_row else "",
-                        "subject": f"STAGE Update: {j['event_title']} ({j['booking_code']})",
-                        "body": f"{change_reason}\nNew Start: {start_dt.isoformat()}\nVenue: {v_addr}\nRoute: {route_info['apple_maps_url']}",
-                        "booking_code": j["booking_code"],
-                    },
-                }
+            recipient_email = (
+                (b_row["attendee_email"] if b_row else None)
+                or (u_row["email"] if u_row else None)
+                or ""
             )
+            recipient_name = (
+                (b_row["attendee_name"] if b_row and b_row.get("attendee_name") else None)
+                or (u_row["name"] if u_row else None)
+                or recipient_email
+            )
+            time_changed = bool(new_date or new_time)
+            if time_changed and venue_changed:
+                change_label = "Schedule & Venue Update"
+            elif venue_changed:
+                change_label = "Venue Change"
+            else:
+                change_label = "Schedule Change"
+            if recipient_email:
+                await self._prepare_journey_gmail_action(
+                    journey_id=j["id"],
+                    booking_id=j["booking_id"],
+                    user_id=j["user_id"],
+                    event_id=j.get("event_id"),
+                    booking_code=j["booking_code"],
+                    recipient_email=recipient_email,
+                    recipient_name=recipient_name,
+                    title=f"Send {change_label} Email ({j['booking_code']})",
+                    preview_summary=f"Notify {recipient_email} of {change_label.lower()} for {j['event_title']}.",
+                    subject=f"STAGE {change_label}: {j['event_title']} ({j['booking_code']})",
+                    body_text=(
+                        f"{change_reason}\n"
+                        f"New Start: {start_dt.isoformat()}\n"
+                        f"Venue: {v_name} ({v_addr})\n"
+                        f"Route: {route_info['apple_maps_url']}"
+                    ),
+                    idempotency_key=f"{j['booking_id']}:gmail:update:{change_token}",
+                )
             await self.repo.add_audit_log(
                 journey_id=j["id"],
                 user_id=j["user_id"],
@@ -1091,6 +1301,50 @@ class JourneyCoordinator:
             )
 
         await self._execute_approved_actions(j["id"], j["user_id"])
+
+        # Prepare approval-protected cancellation notification ONLY if booking or event is actually cancelled
+        b_cancel = (
+            await self.session.execute(
+                text("SELECT status, attendee_email, attendee_name FROM bookings WHERE id = :bid LIMIT 1"),
+                {"bid": j["booking_id"]},
+            )
+        ).mappings().first()
+        ev_cancel = None
+        if j.get("event_id"):
+            ev_cancel = (
+                await self.session.execute(
+                    text("SELECT status FROM events WHERE id = :eid LIMIT 1"),
+                    {"eid": j["event_id"]},
+                )
+            ).mappings().first()
+        actually_cancelled = (
+            (b_cancel is not None and str(b_cancel["status"]).lower() == "cancelled")
+            or (ev_cancel is not None and str(ev_cancel["status"]).lower() == "cancelled")
+        )
+        if actually_cancelled and b_cancel and b_cancel.get("attendee_email"):
+            cancel_kind = (
+                "Event Cancellation"
+                if (ev_cancel is not None and str(ev_cancel["status"]).lower() == "cancelled")
+                else "Booking Cancellation"
+            )
+            await self._prepare_journey_gmail_action(
+                journey_id=j["id"],
+                booking_id=j["booking_id"],
+                user_id=j["user_id"],
+                event_id=j.get("event_id"),
+                booking_code=j["booking_code"],
+                recipient_email=b_cancel["attendee_email"],
+                recipient_name=b_cancel.get("attendee_name") or b_cancel["attendee_email"],
+                title=f"Send {cancel_kind} Email ({j['booking_code']})",
+                preview_summary=f"Notify {b_cancel['attendee_email']} of {cancel_kind.lower()} for {j['event_title']}.",
+                subject=f"STAGE {cancel_kind}: {j['event_title']} ({j['booking_code']})",
+                body_text=(
+                    f"{cancel_kind} notice for booking {j['booking_code']} ({j['event_title']}).\n"
+                    f"Reason: {reason}"
+                ),
+                idempotency_key=f"{j['booking_id']}:gmail:cancel:{j['booking_code']}",
+            )
+
         await self.repo.update_journey(
             j["id"],
             {
@@ -1213,10 +1467,39 @@ class JourneyCoordinator:
         approvals = await self.repo.list_approvals(j["id"])
         audit_logs = await self.repo.list_audit_logs(j["id"])
         policy = await self.repo.get_policy(user_id)
+
+        comms_repo = AgenticCommsRepository(self.session)
+        accts = await comms_repo.list_accounts_for_user(user_id)
+        gmail_acct = next((a for a in accts if a.provider == "gmail"), None)
+        gmail_summary = (
+            {
+                "id": gmail_acct.id,
+                "provider": gmail_acct.provider,
+                "account_email": gmail_acct.account_email,
+                "status": gmail_acct.status,
+                "last_error": gmail_acct.last_error,
+                "verified_at": gmail_acct.verified_at.isoformat() if gmail_acct.verified_at else None,
+            }
+            if gmail_acct is not None
+            else None
+        )
+
+        for act in actions:
+            if act.get("target_app") == "gmail":
+                cmsg_id = (act.get("payload_json") or {}).get("communication_message_id")
+                if cmsg_id:
+                    cmsg = await comms_repo.get_message(str(cmsg_id))
+                    if cmsg is not None and cmsg.user_id == user_id:
+                        act["comm_status"] = cmsg.status
+                        act["provider_message_id"] = cmsg.provider_message_id
+                        act["provider_thread_id"] = cmsg.provider_thread_id
+                        act["comm_last_error"] = cmsg.last_error
+
         return {
             "journey": j,
             "actions": actions,
             "approvals": approvals,
             "audit_logs": audit_logs,
             "policy": policy,
+            "gmail_account": gmail_summary,
         }

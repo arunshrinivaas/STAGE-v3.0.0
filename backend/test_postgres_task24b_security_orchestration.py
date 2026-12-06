@@ -91,7 +91,8 @@ class _StubEmailProvider:
 
 
 @pytest.mark.asyncio
-async def test_task24b_authorization_dependency_email_integrity_and_policies() -> None:
+async def test_task24b_authorization_dependency_email_integrity_and_policies(monkeypatch) -> None:
+    monkeypatch.setenv("STAGE_TOKEN_ENCRYPTION_KEY", "test-stage-comms-encryption-key-25-7-2")
     pg_url = _require_live_postgres_url()
     await pg.dispose_postgres_engine()
     pg.init_postgres_engine(database_url=pg_url)

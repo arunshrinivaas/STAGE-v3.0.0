@@ -24,6 +24,7 @@ MessageStatus = Literal[
     "SENT",
     "REPLY_RECEIVED",
     "FAILED",
+    "UNKNOWN_OUTCOME",
     "REJECTED",
     "CANCELLED",
 ]
@@ -136,6 +137,8 @@ class CommunicationMessageRecord(BaseModel):
     status: MessageStatus = "DRAFTED"
     approval_id: str | None = None
     idempotency_key: str | None = None
+    rfc_message_id: str | None = None
+    dispatch_attempt_id: str | None = None
     provider_message_id: str | None = None
     provider_thread_id: str | None = None
     dispatch_attempts: int = 0
@@ -196,6 +199,7 @@ _MSG_COLS = """
     id, thread_id, user_id, account_id, task_id, step_id, direction,
     recipient_email, recipient_name, recipient_type, subject, body_text,
     attachments_json, action_category, status, approval_id, idempotency_key,
+    rfc_message_id, dispatch_attempt_id,
     provider_message_id, provider_thread_id, dispatch_attempts, last_error,
     classification, extracted_metadata, response_summary, sent_at, created_at, updated_at
 """
@@ -229,12 +233,26 @@ class AgenticCommsRepository(BaseAsyncRepository):
                 INSERT INTO communication_accounts (
                     id, user_id, provider, account_email, display_name, scopes_json,
                     encrypted_access_token, encrypted_refresh_token, token_expires_at,
-                    status, verified_at
+                    status, verified_at, last_error
                 )
                 VALUES (
                     :id, :user_id, :provider, :email, :display_name, CAST(:scopes AS jsonb),
-                    :enc_acc, :enc_ref, :exp, 'CONNECTED', NOW()
+                    :enc_acc, :enc_ref, :exp, 'CONNECTED', NOW(), NULL
                 )
+                ON CONFLICT (user_id, provider, LOWER(account_email)) WHERE status != 'REVOKED'
+                DO UPDATE SET
+                    display_name = COALESCE(EXCLUDED.display_name, communication_accounts.display_name),
+                    scopes_json = EXCLUDED.scopes_json,
+                    encrypted_access_token = EXCLUDED.encrypted_access_token,
+                    encrypted_refresh_token = COALESCE(
+                        EXCLUDED.encrypted_refresh_token,
+                        communication_accounts.encrypted_refresh_token
+                    ),
+                    token_expires_at = EXCLUDED.token_expires_at,
+                    status = 'CONNECTED',
+                    verified_at = NOW(),
+                    last_error = NULL,
+                    updated_at = NOW()
                 RETURNING {_ACCT_PUBLIC_COLS}
                 """
             ),
@@ -411,81 +429,6 @@ class AgenticCommsRepository(BaseAsyncRepository):
             operation="agentic_comms.revoke_account",
         )
         return CommunicationAccountPublicRecord.model_validate(row) if row is not None else None
-
-    async def update_history_cursor(
-        self, *, account_id: str, history_cursor: str
-    ) -> CommunicationAccountPublicRecord | None:
-        row = await self._fetch_one_mapping(
-            text(
-                f"""
-                UPDATE communication_accounts
-                SET history_cursor = :cursor,
-                    last_history_sync_at = NOW(),
-                    updated_at = NOW()
-                WHERE id = :aid
-                RETURNING {_ACCT_PUBLIC_COLS}
-                """
-            ),
-            {"aid": account_id, "cursor": history_cursor},
-            operation="agentic_comms.update_history_cursor",
-        )
-        return CommunicationAccountPublicRecord.model_validate(row) if row is not None else None
-
-    async def create_oauth_state(
-        self,
-        *,
-        state: str,
-        user_id: str,
-        provider: str,
-        redirect_uri: str,
-        ttl_seconds: int = 600,
-    ) -> None:
-        await self.session.execute(
-            text(
-                """
-                INSERT INTO communication_oauth_states (
-                    state, user_id, provider, redirect_uri, expires_at
-                )
-                VALUES (
-                    :state, :uid, :provider, :redirect_uri,
-                    NOW() + make_interval(secs => :ttl)
-                )
-                """
-            ),
-            {
-                "state": state,
-                "uid": user_id,
-                "provider": provider,
-                "redirect_uri": redirect_uri,
-                "ttl": max(60, int(ttl_seconds)),
-            },
-        )
-
-    async def consume_oauth_state(
-        self,
-        *,
-        state: str,
-        user_id: str,
-        provider: str = "gmail",
-    ) -> str | None:
-        """Atomically consume a single-use CSRF state token bound to user_id."""
-        row = await self._fetch_one_mapping(
-            text(
-                """
-                UPDATE communication_oauth_states
-                SET consumed_at = NOW()
-                WHERE state = :state
-                  AND user_id = :uid
-                  AND provider = :provider
-                  AND consumed_at IS NULL
-                  AND expires_at > NOW()
-                RETURNING redirect_uri
-                """
-            ),
-            {"state": state, "uid": user_id, "provider": provider},
-            operation="agentic_comms.consume_oauth_state",
-        )
-        return str(row["redirect_uri"]) if row is not None else None
 
     # --- Contacts ---
     async def create_contact(
@@ -668,6 +611,7 @@ class AgenticCommsRepository(BaseAsyncRepository):
                 return existing
 
         mid = f"cmsg-{uuid.uuid4().hex[:12]}"
+        rfc_mid = f"<stage-{mid}@stage.local>" if direction == "OUTBOUND" else None
         try:
             row = await self._fetch_one_mapping(
                 text(
@@ -676,13 +620,13 @@ class AgenticCommsRepository(BaseAsyncRepository):
                         id, thread_id, user_id, account_id, task_id, step_id, direction,
                         recipient_email, recipient_name, recipient_type, subject, body_text,
                         attachments_json, action_category, status, approval_id, idempotency_key,
-                        classification, extracted_metadata, response_summary
+                        rfc_message_id, classification, extracted_metadata, response_summary
                     )
                     VALUES (
                         :id, :tid, :uid, :aid, :task_id, :step_id, :dir,
                         :remail, :rname, :rtype, :subject, :body,
                         CAST(:att AS jsonb), :cat, :status, :appr_id, :idem,
-                        :cls, CAST(:ext AS jsonb), :rsum
+                        :rfc_mid, :cls, CAST(:ext AS jsonb), :rsum
                     )
                     RETURNING {_MSG_COLS}
                     """
@@ -705,6 +649,7 @@ class AgenticCommsRepository(BaseAsyncRepository):
                     "status": status,
                     "appr_id": approval_id,
                     "idem": idempotency_key,
+                    "rfc_mid": rfc_mid,
                     "cls": classification,
                     "ext": json.dumps(extracted_metadata or {}, default=str),
                     "rsum": response_summary,
@@ -750,6 +695,45 @@ class AgenticCommsRepository(BaseAsyncRepository):
             operation="agentic_comms.list_messages_for_user",
         )
         return [CommunicationMessageRecord.model_validate(r) for r in rows]
+
+    async def acquire_sending_lock(
+        self,
+        *,
+        message_id: str,
+        user_id: str,
+        attempt_id: str,
+        rfc_message_id: str,
+    ) -> CommunicationMessageRecord | None:
+        """Atomically transition an eligible message into SENDING with a durable attempt ID.
+
+        Returns None if the message is already SENDING, SENT, UNKNOWN_OUTCOME, or otherwise ineligible.
+        """
+        row = await self._fetch_one_mapping(
+            text(
+                f"""
+                UPDATE communication_messages
+                SET status = 'SENDING',
+                    dispatch_attempts = dispatch_attempts + 1,
+                    dispatch_attempt_id = :attempt_id,
+                    rfc_message_id = COALESCE(rfc_message_id, :rfc_mid),
+                    last_error = NULL,
+                    updated_at = NOW()
+                WHERE id = :mid
+                  AND user_id = :uid
+                  AND status IN ('APPROVED', 'AWAITING_APPROVAL', 'FAILED')
+                  AND provider_message_id IS NULL
+                RETURNING {_MSG_COLS}
+                """
+            ),
+            {
+                "mid": message_id,
+                "uid": user_id,
+                "attempt_id": attempt_id,
+                "rfc_mid": rfc_message_id,
+            },
+            operation="agentic_comms.acquire_sending_lock",
+        )
+        return CommunicationMessageRecord.model_validate(row) if row is not None else None
 
     async def update_message(
         self,

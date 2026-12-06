@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "@/services/api";
+import { initiateGmailOAuth } from "@/lib/gmailOAuth";
 
 interface AutonomousJourneyPanelProps {
   bookingId: string;
@@ -15,6 +16,7 @@ const STATUS_BADGE: Record<string, string> = {
   PARTIAL_ATTENTION: "bg-orange-100 text-orange-900 border-orange-300",
   CANCELLED: "bg-slate-200 text-slate-800 border-slate-300",
   FAILED: "bg-red-100 text-red-900 border-red-300",
+  UNKNOWN_OUTCOME: "bg-red-100 text-red-900 border-red-300",
   COMPLETED: "bg-emerald-100 text-emerald-900 border-emerald-300",
   PENDING_APPROVAL: "bg-amber-100 text-amber-900 border-amber-300",
   REQUIRES_PERMISSION: "bg-orange-100 text-orange-900 border-orange-300",
@@ -78,6 +80,30 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
   useEffect(() => {
     loadJourney();
   }, [loadJourney]);
+
+  const handleConnectGmail = async () => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await initiateGmailOAuth();
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Unable to start Gmail OAuth connection.");
+      setBusy(false);
+    }
+  };
+
+  const handleDisconnectGmail = async (accountId: string) => {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await api.revokeCommsAccount(accountId);
+      await loadJourney();
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Unable to disconnect Gmail account.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleDecision = async (decision: "approved_all" | "approved_selected" | "deferred") => {
     if (!detail?.journey?.id) return;
@@ -171,7 +197,7 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
     ) : null;
   }
 
-  const { journey, actions = [], audit_logs = [] } = detail;
+  const { journey, actions = [], audit_logs = [], gmail_account: gmailAccount = null } = detail;
   const hasPendingApproval = actions.some((a: any) => a.status === "PENDING_APPROVAL");
   const hasRetryable = actions.some((a: any) =>
     ["RETRY_PENDING", "FAILED", "REQUIRES_PERMISSION"].includes(a.status)
@@ -215,6 +241,63 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
           {errorMsg}
         </div>
       )}
+
+      {/* Gmail Connection Status & OAuth Controls */}
+      <div
+        data-testid="journey-gmail-connection"
+        className="rounded-xl bg-[#FAF8F4] border border-[#E8E5DC] p-3 flex flex-wrap items-center justify-between gap-2"
+      >
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-[#191817]">Gmail Account</span>
+            <span
+              data-testid="journey-gmail-status"
+              className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold ${
+                gmailAccount?.status === "CONNECTED"
+                  ? "bg-emerald-100 text-emerald-900 border-emerald-300"
+                  : gmailAccount?.status
+                  ? "bg-amber-100 text-amber-900 border-amber-300"
+                  : "bg-slate-100 text-slate-700 border-slate-300"
+              }`}
+            >
+              {gmailAccount?.status || "NOT CONNECTED"}
+            </span>
+          </div>
+          <div className="text-[11px] text-[#6B655B] mt-0.5">
+            {gmailAccount?.status === "CONNECTED"
+              ? `Connected as ${gmailAccount.account_email}. Approved journey emails are sent from this account.`
+              : gmailAccount
+              ? `${gmailAccount.account_email} is ${gmailAccount.status.toLowerCase()}. Reconnect Gmail to send booking emails.`
+              : "Connect your Gmail account via OAuth2 so STAGE can send approved booking emails."}
+          </div>
+          {gmailAccount?.last_error && (
+            <div className="text-[11px] text-amber-800 mt-0.5">{gmailAccount.last_error}</div>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          {gmailAccount?.status === "CONNECTED" ? (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="journey-gmail-disconnect-btn"
+              onClick={() => handleDisconnectGmail(gmailAccount.id)}
+              className="px-2.5 py-1.5 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-[11px] font-medium disabled:opacity-40"
+            >
+              Disconnect Gmail
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="journey-gmail-connect-btn"
+              onClick={handleConnectGmail}
+              className="px-3 py-1.5 rounded-lg bg-[#191817] hover:bg-[#C85A32] text-white text-[11px] font-semibold disabled:opacity-40"
+            >
+              {gmailAccount ? "Reconnect Gmail" : "Connect Gmail"}
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Travel & Route Intelligence Summary */}
       {(journey.maps_url || journey.travel_provenance_status) && (
@@ -415,6 +498,23 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
                       {APP_LABEL[act.target_app] || act.target_app} — {act.title}
                     </div>
                     <div className="text-[#6B655B] mt-0.5">{act.preview_summary}</div>
+                    {act.target_app === "gmail" && act.payload_json && (
+                      <div className="mt-1.5 rounded-lg bg-white border border-[#E8E5DC] p-2 space-y-0.5 text-[11px] text-[#4A463F]">
+                        <div>
+                          <span className="font-medium text-[#191817]">To:</span>{" "}
+                          {act.payload_json.to_email || "(missing recipient)"}
+                        </div>
+                        <div>
+                          <span className="font-medium text-[#191817]">Subject:</span>{" "}
+                          {act.payload_json.subject}
+                        </div>
+                        {act.payload_json.body && (
+                          <div className="text-[#6B655B] line-clamp-2 whitespace-pre-line">
+                            {act.payload_json.body}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <div className="flex flex-wrap gap-1.5 mt-1 text-[10px]">
                       {act.requires_os_permission && (
                         <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
@@ -431,12 +531,19 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
                           Uses Authorised Location
                         </span>
                       )}
-                      {act.external_object_id && (
+                      {(act.external_object_id || act.provider_message_id) && (
                         <span className="px-1.5 py-0.5 rounded bg-white border border-[#D6CFC2] font-mono text-[#4A463F]">
-                          ID: {act.external_object_id}
+                          {act.target_app === "gmail"
+                            ? `Accepted by Gmail: ${act.provider_message_id || act.external_object_id}`
+                            : `ID: ${act.external_object_id}`}
                         </span>
                       )}
                     </div>
+                    {act.status === "UNKNOWN_OUTCOME" && (
+                      <div className="text-amber-800 mt-1 text-[11px]">
+                        Uncertain send outcome after timeout; automatic resend is blocked to avoid duplicate email.
+                      </div>
+                    )}
                     {act.error_message && (
                       <div className="text-red-700 mt-1 text-[11px]">{act.error_message}</div>
                     )}

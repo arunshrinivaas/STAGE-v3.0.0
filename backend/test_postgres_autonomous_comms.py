@@ -124,6 +124,7 @@ async def test_e2e_comms_oauth_approval_dispatch_reply_and_followup_cancel(monke
         pytest.skip("Set LIVE_POSTGRES_TEST_URL to run live PostgreSQL comms tests.")
 
     monkeypatch.setenv("DATABASE_URL", live_url)
+    monkeypatch.setenv("STAGE_TOKEN_ENCRYPTION_KEY", "test-stage-comms-encryption-key-25-7-2")
     await pg_mod.dispose_postgres_engine()
     pg_mod.init_postgres_engine()
     factory = pg_mod.get_session_factory()
@@ -245,6 +246,7 @@ async def test_comms_security_attachments_policy_revocation_failure_and_isolatio
         pytest.skip("Set LIVE_POSTGRES_TEST_URL to run live PostgreSQL comms tests.")
 
     monkeypatch.setenv("DATABASE_URL", live_url)
+    monkeypatch.setenv("STAGE_TOKEN_ENCRYPTION_KEY", "test-stage-comms-encryption-key-25-7-2")
     await pg_mod.dispose_postgres_engine()
     pg_mod.init_postgres_engine()
     factory = pg_mod.get_session_factory()
@@ -300,6 +302,19 @@ async def test_comms_security_attachments_policy_revocation_failure_and_isolatio
                 )
             assert exc_att.value.status_code == 403
 
+            task = await comms.agentic_repo.create_task(
+                user_id=owner_id,
+                title="Comms Security Task",
+                objective="Send concert invite",
+            )
+            step = await comms.agentic_repo.create_step(
+                task_id=task.id,
+                step_order=1,
+                title="Send Invite",
+                description="Send invite email",
+                specialist_agent="communications",
+                action_category="external_email_send",
+            )
             draft = await comms.prepare_draft(
                 current_user=owner,
                 recipient_type="performer",
@@ -307,18 +322,27 @@ async def test_comms_security_attachments_policy_revocation_failure_and_isolatio
                 recipient_email="aarav@example.com",
                 subject="Concert Invite",
                 body_text="Join us",
+                task_id=task.id,
+                step_id=step.id,
+            )
+            assert draft.approval_id is not None
+            await comms.agentic_repo.decide_approval(
+                approval_id=draft.approval_id,
+                status="APPROVED",
+                decided_by=owner_id,
+                decision_note="Approved for dispatch",
             )
 
             # Cross-user dispatch blocked (403)
             with pytest.raises(HTTPException) as exc_403:
                 await comms.dispatch_message(
-                    message_id=draft.id, current_user=other, auto_approved_by_step=True
+                    message_id=draft.id, current_user=other
                 )
             assert exc_403.value.status_code == 403
 
             # Provider failure recorded cleanly
             failed = await comms.dispatch_message(
-                message_id=draft.id, current_user=owner, auto_approved_by_step=True
+                message_id=draft.id, current_user=owner
             )
             assert failed.status == "FAILED"
             assert "503" in (failed.last_error or "")
@@ -334,7 +358,7 @@ async def test_comms_security_attachments_policy_revocation_failure_and_isolatio
                 enabled=True,
             )
             cancelled = await comms.dispatch_message(
-                message_id=draft.id, current_user=owner, auto_approved_by_step=True
+                message_id=draft.id, current_user=owner
             )
             assert cancelled.status == "CANCELLED"
             await session.commit()
@@ -351,6 +375,7 @@ async def test_oauth_csrf_state_redirect_validation_and_incremental_history_sync
         pytest.skip("Set LIVE_POSTGRES_TEST_URL to run live PostgreSQL comms tests.")
 
     monkeypatch.setenv("DATABASE_URL", live_url)
+    monkeypatch.setenv("STAGE_TOKEN_ENCRYPTION_KEY", "test-stage-comms-encryption-key-25-7-2")
     await pg_mod.dispose_postgres_engine()
     pg_mod.init_postgres_engine()
     factory = pg_mod.get_session_factory()
@@ -427,6 +452,19 @@ async def test_oauth_csrf_state_redirect_validation_and_incremental_history_sync
             assert exc_replay.value.status_code == 403
 
             # 3. Send outbound message -> creates provider_thread_id="gmail-thr-1" + followup
+            task = await comms.agentic_repo.create_task(
+                user_id=uid,
+                title="Chennai Concert Outreach",
+                objective="Invite performer",
+            )
+            step = await comms.agentic_repo.create_step(
+                task_id=task.id,
+                step_order=1,
+                title="Send Outreach",
+                description="Send concert outreach email",
+                specialist_agent="communications",
+                action_category="external_email_send",
+            )
             draft = await comms.prepare_draft(
                 current_user=user,
                 recipient_type="performer",
@@ -434,9 +472,18 @@ async def test_oauth_csrf_state_redirect_validation_and_incremental_history_sync
                 recipient_email="aarav@example.com",
                 subject="Chennai Concert",
                 body_text="Interested in performing?",
+                task_id=task.id,
+                step_id=step.id,
+            )
+            assert draft.approval_id is not None
+            await comms.agentic_repo.decide_approval(
+                approval_id=draft.approval_id,
+                status="APPROVED",
+                decided_by=uid,
+                decision_note="Approved",
             )
             sent = await comms.dispatch_message(
-                message_id=draft.id, current_user=user, auto_approved_by_step=True
+                message_id=draft.id, current_user=user
             )
             assert sent.provider_thread_id == "gmail-thr-1"
 

@@ -783,6 +783,18 @@ export const api = {
     request<import("@/types").CommsWorkspaceResponse>(
       taskId ? `/api/v3/agentic/comms?task_id=${encodeURIComponent(taskId)}` : "/api/v3/agentic/comms"
     ),
+  listCommsAccounts: () =>
+    request<import("@/types").CommunicationAccount[]>("/api/v3/agentic/comms/accounts"),
+  startGmailOAuth: (redirectUri: string) =>
+    request<{ authorization_url: string; state: string }>("/api/v3/agentic/comms/oauth/gmail/start", {
+      method: "POST",
+      body: JSON.stringify({ redirectUri }),
+    }),
+  completeGmailOAuth: (payload: { code: string; redirectUri: string; state: string }) =>
+    request<import("@/types").CommunicationAccount>("/api/v3/agentic/comms/oauth/gmail/callback", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   sendAgenticMessage: (messageId: string) =>
     request<import("@/types").CommunicationMessage>(`/api/v3/agentic/comms/messages/${messageId}/send`, {
       method: "POST",

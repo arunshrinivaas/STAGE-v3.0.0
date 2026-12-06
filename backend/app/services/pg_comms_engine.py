@@ -1,24 +1,28 @@
 """PostgreSQL + Gmail OAuth2 Autonomous Communications Engine (Task 21C)."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import logging
 import os
+import random
 import re
 import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from typing import Any, Dict, List, Optional, Protocol
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx
-from cryptography.fernet import Fernet
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import settings
 
 from app.repositories.agentic import AgenticRepository
 from app.repositories.agentic_comms import (
@@ -50,10 +54,26 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 
 
+class TokenEncryptionConfigError(RuntimeError):
+    """Raised when STAGE_TOKEN_ENCRYPTION_KEY is missing or invalid."""
+
+
 def _get_fernet() -> Fernet:
-    raw = os.getenv("STAGE_TOKEN_ENCRYPTION_KEY") or os.getenv("JWT_SECRET") or "stage-v3-dev-comms-key"
-    digest = hashlib.sha256(raw.encode("utf-8")).digest()
-    return Fernet(base64.urlsafe_b64encode(digest))
+    raw = (
+        os.getenv("STAGE_TOKEN_ENCRYPTION_KEY")
+        or settings.stage_token_encryption_key
+        or ""
+    ).strip()
+    if not raw or raw == "replace_with_high_entropy_random_secret" or len(raw) < 16:
+        raise TokenEncryptionConfigError(
+            "STAGE_TOKEN_ENCRYPTION_KEY is missing or invalid. "
+            "Configure a high-entropy secret (>=16 chars) for OAuth token encryption."
+        )
+    try:
+        return Fernet(raw.encode("utf-8"))
+    except Exception:
+        digest = hashlib.sha256(raw.encode("utf-8")).digest()
+        return Fernet(base64.urlsafe_b64encode(digest))
 
 
 def encrypt_secret(plaintext: str) -> str:
@@ -61,11 +81,56 @@ def encrypt_secret(plaintext: str) -> str:
 
 
 def decrypt_secret(ciphertext: str) -> str:
-    return _get_fernet().decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+    try:
+        return _get_fernet().decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+    except InvalidToken as exc:
+        raise TokenEncryptionConfigError("Failed to decrypt stored OAuth token.") from exc
 
 
 class GmailHistoryExpiredError(Exception):
     """Raised when Gmail History API returns 404 for an expired startHistoryId."""
+
+
+class GmailProviderError(Exception):
+    """Safe, structured Gmail/OAuth provider error (never includes raw tokens/URLs)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: Optional[int] = None,
+        error_code: Optional[str] = None,
+        retryable: bool = False,
+        uncertain_outcome: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.retryable = retryable
+        self.uncertain_outcome = uncertain_outcome
+
+
+class GmailAuthError(GmailProviderError):
+    """Raised for HTTP 401 or OAuth invalid_grant / revoked refresh token."""
+
+
+class GmailPermissionError(GmailProviderError):
+    """Raised for HTTP 403 insufficient scope or quota denial."""
+
+
+class GmailRateLimitError(GmailProviderError):
+    """Raised for HTTP 429 rate limiting."""
+
+    def __init__(self, message: str, *, retry_after_seconds: Optional[float] = None) -> None:
+        super().__init__(message, status_code=429, error_code="rate_limit", retryable=True)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class GmailUncertainOutcomeError(GmailProviderError):
+    """Raised when send outcome is unknown (timeout/network drop after request)."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, status_code=None, error_code="uncertain_outcome", retryable=False, uncertain_outcome=True)
 
 
 def compute_message_content_hash(
@@ -89,24 +154,51 @@ def compute_message_content_hash(
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _origin_key(url_str: str) -> Optional[tuple[str, str, int]]:
+    try:
+        parsed = urlsplit(url_str.strip())
+    except Exception:
+        return None
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return (scheme, host, port)
+
+
 def validate_oauth_redirect_uri(redirect_uri: str) -> str:
     clean = (redirect_uri or "").strip()
     if not clean:
         raise HTTPException(status_code=400, detail="redirect_uri is required.")
-    allowed_prefixes = [
+    target_key = _origin_key(clean)
+    if target_key is None:
+        raise HTTPException(status_code=400, detail="Malformed OAuth redirect_uri.")
+
+    raw_allowed = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:8000",
         "http://127.0.0.1:8000",
+        *settings.allowed_oauth_redirect_uris,
     ]
     extra = os.getenv("ALLOWED_OAUTH_REDIRECT_URIS", "")
     for item in extra.split(","):
         if item.strip():
-            allowed_prefixes.append(item.strip().rstrip("/"))
-    if not any(clean.startswith(prefix) for prefix in allowed_prefixes):
+            raw_allowed.append(item.strip())
+
+    allowed_keys = {k for item in raw_allowed if (k := _origin_key(item)) is not None}
+    if target_key not in allowed_keys:
         raise HTTPException(
             status_code=400,
-            detail=f"Untrusted OAuth redirect_uri '{clean}'. Must match an allowed callback origin.",
+            detail="Untrusted OAuth redirect_uri. Must match an allowed callback origin.",
         )
     return clean
 
@@ -124,14 +216,18 @@ class EmailProviderProtocol(Protocol):
         body_text: str,
         thread_id: Optional[str] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
+        rfc_message_id: Optional[str] = None,
     ) -> Dict[str, Any]: ...
+    async def find_message_by_rfc_message_id(
+        self, *, access_token: str, rfc_message_id: str
+    ) -> Optional[Dict[str, Any]]: ...
     async def list_history(self, *, access_token: str, start_history_id: str) -> Dict[str, Any]: ...
     async def get_message(self, *, access_token: str, message_id: str) -> Dict[str, Any]: ...
     async def revoke_token(self, *, token: str) -> None: ...
 
 
 class GmailOAuthProvider:
-    """Google OAuth2 + Gmail API v1 client using httpx."""
+    """Google OAuth2 + Gmail API v1 client using httpx with hardened retries and error mapping."""
 
     AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
     TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -141,9 +237,115 @@ class GmailOAuthProvider:
     HISTORY_URL = "https://gmail.googleapis.com/gmail/v1/users/me/history"
     MESSAGE_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 
-    def __init__(self, *, client_id: Optional[str] = None, client_secret: Optional[str] = None) -> None:
-        self.client_id = client_id or os.getenv("GOOGLE_OAUTH_CLIENT_ID") or ""
-        self.client_secret = client_secret or os.getenv("GOOGLE_OAUTH_CLIENT_SECRET") or ""
+    def __init__(
+        self,
+        *,
+        client_id: Optional[str] = None,
+        client_secret: Optional[str] = None,
+        transport: Optional[httpx.AsyncBaseTransport] = None,
+        timeout_seconds: Optional[float] = None,
+        max_retries: Optional[int] = None,
+        backoff_base_seconds: float = 0.5,
+    ) -> None:
+        self.client_id = (
+            client_id
+            or os.getenv("GOOGLE_OAUTH_CLIENT_ID")
+            or settings.google_oauth_client_id
+            or ""
+        )
+        self.client_secret = (
+            client_secret
+            or os.getenv("GOOGLE_OAUTH_CLIENT_SECRET")
+            or settings.google_oauth_client_secret
+            or ""
+        )
+        self._transport = transport
+        self.timeout_seconds = (
+            timeout_seconds if timeout_seconds is not None else settings.gmail_api_timeout_seconds
+        )
+        self.max_retries = max_retries if max_retries is not None else settings.gmail_max_retries
+        self.backoff_base_seconds = max(0.0, backoff_base_seconds)
+
+    def _client(self, timeout: Optional[float] = None) -> httpx.AsyncClient:
+        kwargs: Dict[str, Any] = {"timeout": timeout or self.timeout_seconds}
+        if self._transport is not None:
+            kwargs["transport"] = self._transport
+        return httpx.AsyncClient(**kwargs)
+
+    @staticmethod
+    def _parse_retry_after(resp: httpx.Response) -> Optional[float]:
+        raw = resp.headers.get("Retry-After")
+        if not raw:
+            return None
+        try:
+            return max(0.0, min(30.0, float(raw.strip())))
+        except ValueError:
+            return None
+
+    def _compute_backoff(self, attempt: int, retry_after: Optional[float] = None) -> float:
+        if retry_after is not None:
+            return retry_after
+        if self.backoff_base_seconds <= 0:
+            return 0.0
+        base = self.backoff_base_seconds * (2 ** attempt)
+        jitter = random.uniform(0.0, min(0.25, base * 0.25))
+        return min(15.0, base + jitter)
+
+    @staticmethod
+    def _safe_error_code(resp: httpx.Response) -> str:
+        try:
+            body = resp.json()
+            if isinstance(body, dict):
+                if isinstance(body.get("error"), str):
+                    return body["error"]
+                if isinstance(body.get("error"), dict):
+                    return str(body["error"].get("status") or body["error"].get("message") or "api_error")[:80]
+        except Exception:
+            pass
+        return f"http_{resp.status_code}"
+
+    def _raise_mapped_http_error(self, resp: httpx.Response, *, operation: str) -> None:
+        code = self._safe_error_code(resp)
+        sc = resp.status_code
+        if sc == 401:
+            raise GmailAuthError(
+                f"Gmail authentication failed during {operation} (HTTP 401).",
+                status_code=401,
+                error_code=code,
+                retryable=False,
+            )
+        if sc == 400 and code == "invalid_grant":
+            raise GmailAuthError(
+                "OAuth refresh token revoked or expired (invalid_grant).",
+                status_code=400,
+                error_code="invalid_grant",
+                retryable=False,
+            )
+        if sc == 403:
+            raise GmailPermissionError(
+                f"Gmail permission or quota denied during {operation} (HTTP 403: {code}).",
+                status_code=403,
+                error_code=code,
+                retryable=False,
+            )
+        if sc == 429:
+            raise GmailRateLimitError(
+                f"Gmail rate limit exceeded during {operation} (HTTP 429).",
+                retry_after_seconds=self._parse_retry_after(resp),
+            )
+        if 500 <= sc < 600:
+            raise GmailProviderError(
+                f"Gmail temporary server error during {operation} (HTTP {sc}).",
+                status_code=sc,
+                error_code=code,
+                retryable=True,
+            )
+        raise GmailProviderError(
+            f"Gmail request failed during {operation} (HTTP {sc}: {code}).",
+            status_code=sc,
+            error_code=code,
+            retryable=False,
+        )
 
     def is_configured(self) -> bool:
         return bool(self.client_id and self.client_secret)
@@ -169,45 +371,97 @@ class GmailOAuthProvider:
 
     async def exchange_code(self, *, code: str, redirect_uri: str) -> Dict[str, Any]:
         if not self.is_configured():
-            raise RuntimeError("Gmail OAuth credentials are not configured.")
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                self.TOKEN_URL,
-                data={
-                    "code": code,
-                    "client_id": self.client_id,
-                    "client_secret": self.client_secret,
-                    "redirect_uri": redirect_uri,
-                    "grant_type": "authorization_code",
-                },
+            raise GmailProviderError(
+                "Gmail OAuth credentials are not configured.",
+                status_code=503,
+                error_code="oauth_not_configured",
+                retryable=False,
             )
-            resp.raise_for_status()
-            return resp.json()
+        try:
+            async with self._client() as client:
+                resp = await client.post(
+                    self.TOKEN_URL,
+                    data={
+                        "code": code,
+                        "client_id": self.client_id,
+                        "client_secret": self.client_secret,
+                        "redirect_uri": redirect_uri,
+                        "grant_type": "authorization_code",
+                    },
+                )
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise GmailProviderError(
+                f"OAuth code exchange network error: {type(exc).__name__}",
+                error_code="network_error",
+                retryable=True,
+            ) from exc
+        if resp.status_code >= 400:
+            self._raise_mapped_http_error(resp, operation="exchange_code")
+        return resp.json()
 
     async def refresh_access_token(self, *, refresh_token: str) -> Dict[str, Any]:
         if not self.is_configured():
-            raise RuntimeError("Gmail OAuth credentials are not configured.")
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                self.TOKEN_URL,
-                data={
-                    "refresh_token": refresh_token,
-                    "client_id": self.client_id,
-                    "client_secret": self.client_secret,
-                    "grant_type": "refresh_token",
-                },
+            raise GmailProviderError(
+                "Gmail OAuth credentials are not configured.",
+                status_code=503,
+                error_code="oauth_not_configured",
+                retryable=False,
             )
-            resp.raise_for_status()
-            return resp.json()
+        last_err: Optional[Exception] = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                async with self._client() as client:
+                    resp = await client.post(
+                        self.TOKEN_URL,
+                        data={
+                            "refresh_token": refresh_token,
+                            "client_id": self.client_id,
+                            "client_secret": self.client_secret,
+                            "grant_type": "refresh_token",
+                        },
+                    )
+                if resp.status_code < 400:
+                    return resp.json()
+                self._raise_mapped_http_error(resp, operation="refresh_access_token")
+            except (GmailRateLimitError, GmailProviderError) as exc:
+                last_err = exc
+                if not exc.retryable or attempt >= self.max_retries:
+                    raise
+                delay = self._compute_backoff(
+                    attempt, getattr(exc, "retry_after_seconds", None)
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_err = GmailProviderError(
+                    f"OAuth token refresh network error: {type(exc).__name__}",
+                    error_code="network_error",
+                    retryable=True,
+                )
+                if attempt >= self.max_retries:
+                    raise last_err from exc
+                delay = self._compute_backoff(attempt)
+                if delay > 0:
+                    await asyncio.sleep(delay)
+        assert last_err is not None
+        raise last_err
 
     async def get_profile(self, *, access_token: str) -> Dict[str, Any]:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(
-                self.PROFILE_URL,
-                headers={"Authorization": f"Bearer {access_token}"},
-            )
-            resp.raise_for_status()
-            return resp.json()
+        try:
+            async with self._client() as client:
+                resp = await client.get(
+                    self.PROFILE_URL,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise GmailProviderError(
+                f"Gmail profile network error: {type(exc).__name__}",
+                error_code="network_error",
+                retryable=True,
+            ) from exc
+        if resp.status_code >= 400:
+            self._raise_mapped_http_error(resp, operation="get_profile")
+        return resp.json()
 
     async def send_email(
         self,
@@ -218,52 +472,129 @@ class GmailOAuthProvider:
         body_text: str,
         thread_id: Optional[str] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
+        rfc_message_id: Optional[str] = None,
     ) -> Dict[str, Any]:
+        if attachments:
+            raise GmailProviderError(
+                "Email attachments are not supported by Gmail provider yet; dispatch rejected to prevent silent omission.",
+                status_code=400,
+                error_code="attachments_unsupported",
+                retryable=False,
+            )
+
         msg = EmailMessage()
         msg["To"] = to_email
         msg["Subject"] = subject
+        if rfc_message_id:
+            msg["Message-ID"] = rfc_message_id
         msg.set_content(body_text)
         raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
         payload: Dict[str, Any] = {"raw": raw_b64}
         if thread_id:
             payload["threadId"] = thread_id
 
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(
-                self.SEND_URL,
-                headers={"Authorization": f"Bearer {access_token}"},
-                json=payload,
-            )
-            resp.raise_for_status()
-            return resp.json()
+        for attempt in range(self.max_retries + 1):
+            try:
+                async with self._client() as client:
+                    resp = await client.post(
+                        self.SEND_URL,
+                        headers={"Authorization": f"Bearer {access_token}"},
+                        json=payload,
+                    )
+                if resp.status_code < 400:
+                    return resp.json()
+                self._raise_mapped_http_error(resp, operation="send_email")
+            except (GmailRateLimitError, GmailProviderError) as exc:
+                if not exc.retryable or attempt >= self.max_retries:
+                    raise
+                delay = self._compute_backoff(
+                    attempt, getattr(exc, "retry_after_seconds", None)
+                )
+                if delay > 0:
+                    await asyncio.sleep(delay)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                # Network timeout/drop on POST /messages/send may have succeeded remotely.
+                # Never blindly retry; signal uncertain outcome for reconciliation.
+                raise GmailUncertainOutcomeError(
+                    f"Gmail send outcome uncertain after {type(exc).__name__}."
+                ) from exc
+        raise GmailProviderError("Gmail send failed after bounded retries.", retryable=False)
+
+    async def find_message_by_rfc_message_id(
+        self, *, access_token: str, rfc_message_id: str
+    ) -> Optional[Dict[str, Any]]:
+        clean_id = rfc_message_id.strip().strip("<>")
+        if not clean_id:
+            return None
+        try:
+            async with self._client() as client:
+                resp = await client.get(
+                    self.MESSAGE_URL,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    params={"q": f"rfc822msgid:{clean_id}", "maxResults": 1},
+                )
+        except (httpx.TimeoutException, httpx.TransportError):
+            return None
+        if resp.status_code >= 400:
+            return None
+        data = resp.json()
+        msgs = data.get("messages") or []
+        if not msgs:
+            return None
+        first = msgs[0]
+        if isinstance(first, dict) and first.get("id"):
+            return {"id": str(first["id"]), "threadId": first.get("threadId")}
+        return None
 
     async def revoke_token(self, *, token: str) -> None:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            await client.post(self.REVOKE_URL, params={"token": token})
+        async with self._client(timeout=10.0) as client:
+            resp = await client.post(
+                self.REVOKE_URL,
+                data={"token": token},
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            if resp.status_code >= 400 and resp.status_code != 400:
+                self._raise_mapped_http_error(resp, operation="revoke_token")
 
     async def list_history(self, *, access_token: str, start_history_id: str) -> Dict[str, Any]:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(
-                self.HISTORY_URL,
-                headers={"Authorization": f"Bearer {access_token}"},
-                params={"startHistoryId": start_history_id, "historyTypes": "messageAdded"},
-            )
-            if resp.status_code == 404:
-                raise GmailHistoryExpiredError(
-                    f"Gmail historyId '{start_history_id}' expired (HTTP 404)."
+        try:
+            async with self._client() as client:
+                resp = await client.get(
+                    self.HISTORY_URL,
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    params={"startHistoryId": start_history_id, "historyTypes": "messageAdded"},
                 )
-            resp.raise_for_status()
-            return resp.json()
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise GmailProviderError(
+                f"Gmail history network error: {type(exc).__name__}",
+                error_code="network_error",
+                retryable=True,
+            ) from exc
+        if resp.status_code == 404:
+            raise GmailHistoryExpiredError(
+                f"Gmail historyId '{start_history_id}' expired (HTTP 404)."
+            )
+        if resp.status_code >= 400:
+            self._raise_mapped_http_error(resp, operation="list_history")
+        return resp.json()
 
     async def get_message(self, *, access_token: str, message_id: str) -> Dict[str, Any]:
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(
-                f"{self.MESSAGE_URL}/{message_id}",
-                headers={"Authorization": f"Bearer {access_token}"},
-                params={"format": "full"},
-            )
-            resp.raise_for_status()
-            return resp.json()
+        try:
+            async with self._client() as client:
+                resp = await client.get(
+                    f"{self.MESSAGE_URL}/{message_id}",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                    params={"format": "full"},
+                )
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise GmailProviderError(
+                f"Gmail get_message network error: {type(exc).__name__}",
+                error_code="network_error",
+                retryable=True,
+            ) from exc
+        if resp.status_code >= 400:
+            self._raise_mapped_http_error(resp, operation="get_message")
+        return resp.json()
 
 
 def classify_incoming_reply(body_text: str) -> Dict[str, Any]:
@@ -337,6 +668,13 @@ class AutonomousCommsService:
         if not isinstance(self.provider, GmailOAuthProvider):
             raise HTTPException(status_code=400, detail="Custom provider does not expose OAuth URL.")
         safe_redirect = validate_oauth_redirect_uri(redirect_uri)
+        try:
+            _get_fernet()
+        except TokenEncryptionConfigError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="OAuth token encryption is not configured or invalid. Configure STAGE_TOKEN_ENCRYPTION_KEY before connecting Gmail.",
+            ) from exc
         state = secrets.token_urlsafe(32)
         url = self.provider.build_authorization_url(state=state, redirect_uri=safe_redirect)
         await self.comms_repo.create_oauth_state(
@@ -375,14 +713,23 @@ class AutonomousCommsService:
         if not email_addr:
             raise HTTPException(status_code=400, detail="Failed to verify Gmail account email.")
 
+        try:
+            enc_access = encrypt_secret(access_tok)
+            enc_refresh = encrypt_secret(refresh_tok) if refresh_tok else None
+        except TokenEncryptionConfigError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="OAuth token encryption is not configured or invalid. Configure STAGE_TOKEN_ENCRYPTION_KEY before connecting Gmail.",
+            ) from exc
+
         acct = await self.comms_repo.upsert_account(
             user_id=user_id,
             provider="gmail",
             account_email=email_addr,
             display_name=email_addr,
             scopes=GMAIL_SCOPES,
-            encrypted_access_token=encrypt_secret(access_tok),
-            encrypted_refresh_token=encrypt_secret(refresh_tok) if refresh_tok else None,
+            encrypted_access_token=enc_access,
+            encrypted_refresh_token=enc_refresh,
             token_expires_at=datetime.now(timezone.utc) + timedelta(seconds=expires_in),
         )
         if profile.get("historyId"):
@@ -405,7 +752,7 @@ class AutonomousCommsService:
             try:
                 await self.provider.revoke_token(token=decrypt_secret(acct.encrypted_access_token))
             except Exception as exc:
-                logger.warning("Remote OAuth revoke failed (proceeding with local revoke): %s", exc)
+                logger.warning("Remote OAuth revoke failed (%s); proceeding with local revoke.", type(exc).__name__)
         revoked = await self.comms_repo.revoke_account(account_id=account_id, user_id=acct.user_id)
         assert revoked is not None
         return revoked
@@ -573,6 +920,67 @@ class AutonomousCommsService:
 
         return msg
 
+    async def _ensure_valid_access_token(
+        self,
+        acct: Any,
+        *,
+        force_refresh: bool = False,
+    ) -> str:
+        """Return a valid decrypted access token, refreshing proactively (60s skew) if needed."""
+        if not acct.encrypted_access_token:
+            raise GmailAuthError("No access token stored for account.", status_code=401, error_code="missing_access_token")
+
+        access_tok = decrypt_secret(acct.encrypted_access_token)
+        skew_cutoff = datetime.now(timezone.utc) + timedelta(seconds=60)
+        needs_refresh = force_refresh or (acct.token_expires_at is not None and acct.token_expires_at <= skew_cutoff)
+        if not needs_refresh:
+            return access_tok
+
+        if not acct.encrypted_refresh_token:
+            await self.comms_repo.update_account_tokens(
+                account_id=acct.id,
+                status="EXPIRED",
+                last_error="OAuth token expired and no refresh token is stored.",
+            )
+            raise GmailAuthError(
+                "OAuth token expired and cannot refresh.",
+                status_code=401,
+                error_code="missing_refresh_token",
+            )
+
+        try:
+            refreshed = await self.provider.refresh_access_token(
+                refresh_token=decrypt_secret(acct.encrypted_refresh_token)
+            )
+        except GmailAuthError as exc:
+            await self.comms_repo.update_account_tokens(
+                account_id=acct.id,
+                status="REVOKED",
+                last_error="OAuth refresh token revoked or expired; reconnect Gmail.",
+            )
+            raise exc
+        except Exception as exc:
+            await self.comms_repo.update_account_tokens(
+                account_id=acct.id,
+                status="ERROR",
+                last_error=f"OAuth token refresh failed ({type(exc).__name__}).",
+            )
+            raise GmailProviderError(
+                f"OAuth token refresh failed ({type(exc).__name__}).",
+                error_code="refresh_failed",
+                retryable=False,
+            ) from exc
+
+        access_tok = refreshed["access_token"]
+        exp_s = int(refreshed.get("expires_in", 3600))
+        await self.comms_repo.update_account_tokens(
+            account_id=acct.id,
+            encrypted_access_token=encrypt_secret(access_tok),
+            token_expires_at=datetime.now(timezone.utc) + timedelta(seconds=exp_s),
+            status="CONNECTED",
+        )
+        return access_tok
+
     # --- Authorized Dispatch ---
     async def dispatch_message(
         self,
@@ -587,9 +995,16 @@ class AutonomousCommsService:
         if current_user.role != "admin" and msg.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Forbidden: You do not own this message.")
 
-        # Idempotency: already sent with provider_message_id
+        # Idempotency & concurrency guards
         if msg.status == "SENT" and msg.provider_message_id:
             return msg
+        if msg.status == "SENDING":
+            raise HTTPException(status_code=409, detail="Message dispatch is already in progress.")
+        if msg.status == "UNKNOWN_OUTCOME":
+            raise HTTPException(
+                status_code=409,
+                detail="Previous send outcome is uncertain; automatic resend is blocked to prevent duplicate email.",
+            )
 
         # Server-side policy evaluation immediately before dispatch
         decision = await self.policy.evaluate_action(
@@ -603,33 +1018,51 @@ class AutonomousCommsService:
             assert cancelled is not None
             return cancelled
 
-        if decision.requires_approval:
-            if msg.approval_id:
-                appr = await self.agentic_repo.get_approval(msg.approval_id)
-                if appr is None or appr.status != "APPROVED":
-                    await self.comms_repo.update_message(message_id=msg.id, status="AWAITING_APPROVAL")
-                    raise HTTPException(status_code=409, detail="Message requires user approval before dispatch.")
-                expected_hash = (appr.proposed_payload or {}).get("content_hash")
-                if expected_hash:
-                    actual_hash = compute_message_content_hash(
-                        recipient_email=msg.recipient_email,
-                        subject=msg.subject,
-                        body_text=msg.body_text,
-                        attachments=msg.attachments_json,
-                    )
-                    if actual_hash != expected_hash:
-                        await self.comms_repo.update_message(
-                            message_id=msg.id,
-                            status="AWAITING_APPROVAL",
-                            last_error="Message content modified after approval; re-approval required.",
-                        )
-                        raise HTTPException(
-                            status_code=409,
-                            detail="Message content modified after approval; new approval required.",
-                        )
-            elif msg.status != "APPROVED" and not auto_approved_by_step:
+        # Mandatory approval + exact content-hash validation (auto_approved_by_step cannot bypass)
+        requires_approval = decision.requires_approval or msg.action_category in {
+            "external_email_send",
+            "civic_authority_correspondence",
+            "thread_reply",
+            "followup_message",
+            "external_attachment_send",
+        }
+        if requires_approval:
+            if not msg.approval_id:
+                await self.comms_repo.update_message(message_id=msg.id, status="AWAITING_APPROVAL")
+                raise HTTPException(
+                    status_code=409,
+                    detail="Message requires an explicit approval record before dispatch.",
+                )
+            appr = await self.agentic_repo.get_approval(msg.approval_id)
+            if appr is None or appr.user_id != msg.user_id or appr.status != "APPROVED":
                 await self.comms_repo.update_message(message_id=msg.id, status="AWAITING_APPROVAL")
                 raise HTTPException(status_code=409, detail="Message requires user approval before dispatch.")
+            expected_hash = (appr.proposed_payload or {}).get("content_hash")
+            actual_hash = compute_message_content_hash(
+                recipient_email=msg.recipient_email,
+                subject=msg.subject,
+                body_text=msg.body_text,
+                attachments=msg.attachments_json,
+            )
+            if not expected_hash or actual_hash != expected_hash:
+                await self.comms_repo.update_message(
+                    message_id=msg.id,
+                    status="AWAITING_APPROVAL",
+                    last_error="Message content modified after approval; re-approval required.",
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail="Message content modified after approval; new approval required.",
+                )
+
+        if msg.attachments_json:
+            failed = await self.comms_repo.update_message(
+                message_id=msg.id,
+                status="FAILED",
+                last_error="Email attachments are not supported by Gmail provider yet; dispatch rejected.",
+            )
+            assert failed is not None
+            return failed
 
         if not msg.recipient_email or not _EMAIL_RE.match(msg.recipient_email.strip()):
             failed = await self.comms_repo.update_message(
@@ -641,7 +1074,7 @@ class AutonomousCommsService:
             return failed
 
         acct = await self.comms_repo.get_active_account_for_user(msg.user_id)
-        if acct is None or not acct.encrypted_access_token:
+        if acct is None or acct.user_id != msg.user_id or not acct.encrypted_access_token:
             failed = await self.comms_repo.update_message(
                 message_id=msg.id,
                 status="FAILED",
@@ -650,101 +1083,179 @@ class AutonomousCommsService:
             assert failed is not None
             return failed
 
-        access_tok = decrypt_secret(acct.encrypted_access_token)
-        # Refresh expired token if needed
-        if acct.token_expires_at and acct.token_expires_at <= datetime.now(timezone.utc):
-            if not acct.encrypted_refresh_token:
-                await self.comms_repo.update_account_tokens(
-                    account_id=acct.id, status="EXPIRED", last_error="Missing refresh token."
-                )
-                failed = await self.comms_repo.update_message(
-                    message_id=msg.id, status="FAILED", last_error="OAuth token expired and cannot refresh."
-                )
-                assert failed is not None
-                return failed
-            refreshed = await self.provider.refresh_access_token(
-                refresh_token=decrypt_secret(acct.encrypted_refresh_token)
+        try:
+            access_tok = await self._ensure_valid_access_token(acct)
+        except Exception as exc:
+            failed = await self.comms_repo.update_message(
+                message_id=msg.id,
+                status="FAILED",
+                last_error=str(exc)[:300],
             )
-            access_tok = refreshed["access_token"]
-            exp_s = int(refreshed.get("expires_in", 3600))
-            await self.comms_repo.update_account_tokens(
-                account_id=acct.id,
-                encrypted_access_token=encrypt_secret(access_tok),
-                token_expires_at=datetime.now(timezone.utc) + timedelta(seconds=exp_s),
-                status="CONNECTED",
+            assert failed is not None
+            return failed
+
+        rfc_mid = msg.rfc_message_id or f"<stage-{msg.id}@stage.local>"
+        attempt_id = f"datt-{uuid.uuid4().hex[:12]}"
+        locked = await self.comms_repo.acquire_sending_lock(
+            message_id=msg.id,
+            user_id=msg.user_id,
+            attempt_id=attempt_id,
+            rfc_message_id=rfc_mid,
+        )
+        if locked is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Message dispatch is already in progress or ineligible for resend.",
             )
 
-        await self.comms_repo.update_message(
-            message_id=msg.id,
-            status="SENDING",
-            dispatch_attempts=msg.dispatch_attempts + 1,
-            clear_error=True,
-        )
-        thread = await self.comms_repo.get_thread(msg.thread_id)
+        thread = await self.comms_repo.get_thread(locked.thread_id)
         try:
-            res = await self.provider.send_email(
-                access_token=access_tok,
-                to_email=msg.recipient_email,
-                subject=msg.subject,
-                body_text=msg.body_text,
-                thread_id=thread.provider_thread_id if thread else None,
-                attachments=msg.attachments_json,
-            )
+            try:
+                res = await self._send_with_optional_rfc_id(
+                    access_token=access_tok,
+                    to_email=locked.recipient_email or "",
+                    subject=locked.subject,
+                    body_text=locked.body_text,
+                    thread_id=thread.provider_thread_id if thread else None,
+                    attachments=locked.attachments_json,
+                    rfc_message_id=rfc_mid,
+                )
+            except GmailAuthError:
+                # HTTP 401 from Gmail: refresh once and retry without creating duplicate send
+                access_tok = await self._ensure_valid_access_token(acct, force_refresh=True)
+                res = await self._send_with_optional_rfc_id(
+                    access_token=access_tok,
+                    to_email=locked.recipient_email or "",
+                    subject=locked.subject,
+                    body_text=locked.body_text,
+                    thread_id=thread.provider_thread_id if thread else None,
+                    attachments=locked.attachments_json,
+                    rfc_message_id=rfc_mid,
+                )
+
             pmid = res.get("id")
             ptid = res.get("threadId")
-            sent = await self.comms_repo.update_message(
-                message_id=msg.id,
-                status="SENT",
-                account_id=acct.id,
-                provider_message_id=pmid,
-                provider_thread_id=ptid,
-                mark_sent=True,
-                clear_error=True,
+            return await self._finalize_sent_message(
+                msg=locked, account_id=acct.id, provider_message_id=pmid, provider_thread_id=ptid
             )
-            await self.comms_repo.update_thread(
-                thread_id=msg.thread_id, status="ACTIVE", provider_thread_id=ptid
+        except GmailUncertainOutcomeError as u_exc:
+            # Reconcile against Gmail Sent/Messages by rfc822msgid if scope permits
+            reconciled: Optional[Dict[str, Any]] = None
+            if (
+                "https://www.googleapis.com/auth/gmail.readonly" in (acct.scopes_json or [])
+                and hasattr(self.provider, "find_message_by_rfc_message_id")
+            ):
+                reconciled = await self.provider.find_message_by_rfc_message_id(
+                    access_token=access_tok, rfc_message_id=rfc_mid
+                )
+            if reconciled and reconciled.get("id"):
+                return await self._finalize_sent_message(
+                    msg=locked,
+                    account_id=acct.id,
+                    provider_message_id=str(reconciled["id"]),
+                    provider_thread_id=reconciled.get("threadId"),
+                )
+            uncertain = await self.comms_repo.update_message(
+                message_id=locked.id,
+                status="UNKNOWN_OUTCOME",
+                last_error=(
+                    f"{str(u_exc)[:200]} Automatic resend blocked until outcome is reconciled."
+                ),
             )
-
-            # Schedule follow-up within business hours (09:00-18:00)
-            tz = validate_timezone("Asia/Kolkata")
-            due_local = clamp_to_working_hours(
-                (datetime.now(timezone.utc) + timedelta(hours=48)).astimezone(tz),
-                wh_start=9,
-                wh_end=18,
-                allow_outside=False,
-            )
-            await self.comms_repo.create_followup(
-                thread_id=msg.thread_id,
-                message_id=msg.id,
-                user_id=msg.user_id,
-                due_at=due_local.astimezone(timezone.utc),
-            )
-            await self.outbox_repo.record_event(
-                event_type="agentic_comms.message_sent",
-                aggregate_type="communication_message",
-                aggregate_id=msg.id,
-                payload={"message_id": msg.id, "provider_message_id": pmid, "thread_id": msg.thread_id},
-            )
-            assert sent is not None
-            return sent
+            assert uncertain is not None
+            return uncertain
         except Exception as exc:
             err_msg = str(exc)[:300]
             failed = await self.comms_repo.update_message(
-                message_id=msg.id, status="FAILED", last_error=err_msg
+                message_id=locked.id, status="FAILED", last_error=err_msg
             )
             await self.notifications_repo.create_notification(
                 role="organiser",
-                recipient_id=msg.user_id,
-                title=f"Email Dispatch Failed: {msg.subject[:50]}",
+                recipient_id=locked.user_id,
+                title=f"Email Dispatch Failed: {locked.subject[:50]}",
                 message=err_msg,
                 notif_type="alert",
-                source_entity_id=msg.id,
+                source_entity_id=locked.id,
                 source_entity_type="communication_message",
-                dedup_key=f"agentic_comms.failed:{msg.id}:{msg.dispatch_attempts + 1}",
+                dedup_key=f"agentic_comms.failed:{locked.id}:{locked.dispatch_attempts}",
                 on_conflict_ignore=True,
             )
             assert failed is not None
             return failed
+
+    async def _send_with_optional_rfc_id(
+        self,
+        *,
+        access_token: str,
+        to_email: str,
+        subject: str,
+        body_text: str,
+        thread_id: Optional[str],
+        attachments: Optional[List[Dict[str, Any]]],
+        rfc_message_id: str,
+    ) -> Dict[str, Any]:
+        import inspect
+
+        sig = inspect.signature(self.provider.send_email)
+        kwargs: Dict[str, Any] = {
+            "access_token": access_token,
+            "to_email": to_email,
+            "subject": subject,
+            "body_text": body_text,
+            "thread_id": thread_id,
+            "attachments": attachments,
+        }
+        if "rfc_message_id" in sig.parameters:
+            kwargs["rfc_message_id"] = rfc_message_id
+        return await self.provider.send_email(**kwargs)
+
+    async def _finalize_sent_message(
+        self,
+        *,
+        msg: CommunicationMessageRecord,
+        account_id: str,
+        provider_message_id: Optional[str],
+        provider_thread_id: Optional[str],
+    ) -> CommunicationMessageRecord:
+        sent = await self.comms_repo.update_message(
+            message_id=msg.id,
+            status="SENT",
+            account_id=account_id,
+            provider_message_id=provider_message_id,
+            provider_thread_id=provider_thread_id,
+            mark_sent=True,
+            clear_error=True,
+        )
+        await self.comms_repo.update_thread(
+            thread_id=msg.thread_id, status="ACTIVE", provider_thread_id=provider_thread_id
+        )
+
+        # Schedule follow-up within business hours (09:00-18:00)
+        tz = validate_timezone("Asia/Kolkata")
+        due_local = clamp_to_working_hours(
+            (datetime.now(timezone.utc) + timedelta(hours=48)).astimezone(tz),
+            wh_start=9,
+            wh_end=18,
+            allow_outside=False,
+        )
+        await self.comms_repo.create_followup(
+            thread_id=msg.thread_id,
+            message_id=msg.id,
+            user_id=msg.user_id,
+            due_at=due_local.astimezone(timezone.utc),
+        )
+        await self.outbox_repo.record_event(
+            event_type="agentic_comms.message_sent",
+            aggregate_type="communication_message",
+            aggregate_id=msg.id,
+            payload={
+                "message_id": msg.id,
+                "provider_message_id": provider_message_id,
+                "thread_id": msg.thread_id,
+            },
+        )
+        assert sent is not None
+        return sent
 
     # --- Incoming Reply Processing ---
     async def process_incoming_reply(
@@ -862,21 +1373,12 @@ class AutonomousCommsService:
         if acct.status != "CONNECTED":
             raise HTTPException(status_code=400, detail=f"Account status is '{acct.status}', not CONNECTED.")
 
-        access_tok = decrypt_secret(acct.encrypted_access_token)
-        if acct.token_expires_at and acct.token_expires_at <= datetime.now(timezone.utc):
-            if not acct.encrypted_refresh_token:
-                raise HTTPException(status_code=401, detail="OAuth token expired and no refresh token is stored.")
-            refreshed = await self.provider.refresh_access_token(
-                refresh_token=decrypt_secret(acct.encrypted_refresh_token)
-            )
-            access_tok = refreshed["access_token"]
-            exp_s = int(refreshed.get("expires_in", 3600))
-            await self.comms_repo.update_account_tokens(
-                account_id=acct.id,
-                encrypted_access_token=encrypt_secret(access_tok),
-                token_expires_at=datetime.now(timezone.utc) + timedelta(seconds=exp_s),
-                status="CONNECTED",
-            )
+        try:
+            access_tok = await self._ensure_valid_access_token(acct)
+        except GmailAuthError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except GmailProviderError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         # Initialize cursor if missing without scanning full inbox
         if not acct.history_cursor:
