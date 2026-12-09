@@ -1,5 +1,7 @@
 # Technical Architecture: STAGE Multi-Agent Platform
 
+> **Historical / Superseded Notice:** This early architecture overview predates the PostgreSQL v3 cutover and Tasks 25–27. For the current authoritative architecture, see [STAGE_V3_MASTER_ARCHITECTURE.md](STAGE_V3_MASTER_ARCHITECTURE.md) and [STAGE_V3_AGENT_ARCHITECTURE.md](STAGE_V3_AGENT_ARCHITECTURE.md).
+
 ## System Overview
 
 STAGE is an autonomous multi-agent platform designed to bridge performance artists, venue hosts, civic authorities, and community causes. The system combines modern web technologies, an asynchronous backend API, Google Agent Development Kit (ADK) orchestration, and local semantic retrieval.

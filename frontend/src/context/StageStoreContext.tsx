@@ -766,10 +766,10 @@ export function StageStoreProvider({
         ledgerData,
         notifsData,
       ] = await Promise.all([
-        api.getV3Venues().catch(() => api.getVenues().catch(() => null)),
-        api.getV3Events().catch(() => api.getEvents().catch(() => null)),
+        api.getV3Venues().catch(() => null),
+        api.getV3Events().catch(() => null),
         api.getRequests().catch(() => null),
-        api.getV3Causes().catch(() => api.getCauses().catch(() => null)),
+        api.getV3Causes().catch(() => null),
         api.getBookings().catch(() => null),
         api.getContributions().catch(() => null),
         api.getNotifications().catch(() => null),
@@ -807,7 +807,9 @@ export function StageStoreProvider({
   // Initialize UI role & saved preferences from localStorage + fetch from API
   useEffect(() => {
     try {
-      const storedToken = localStorage.getItem("stage_auth_token");
+      const storedToken =
+        localStorage.getItem("stage_v3_auth_token") ||
+        localStorage.getItem("stage_auth_token");
       const storedUser = localStorage.getItem("stage_current_user");
       const storedDemoMode = localStorage.getItem("stage_demo_mode");
 
@@ -821,6 +823,27 @@ export function StageStoreProvider({
         setToken(storedToken);
         if (parsedUser.role !== "admin") {
           setRoleState(parsedUser.role as RoleType);
+        }
+        if (!storedToken.startsWith("mock-tok-")) {
+          localStorage.setItem("stage_auth_token", storedToken);
+          localStorage.setItem("stage_v3_auth_token", storedToken);
+          api.getMe()
+            .then((freshUser) => {
+              setCurrentUser(freshUser);
+              localStorage.setItem("stage_current_user", JSON.stringify(freshUser));
+              if (freshUser.role !== "admin") {
+                setRoleState(freshUser.role as RoleType);
+              }
+            })
+            .catch((err: unknown) => {
+              if (err && typeof err === "object" && "status" in err && (err as { status: number }).status === 401) {
+                localStorage.removeItem("stage_auth_token");
+                localStorage.removeItem("stage_v3_auth_token");
+                localStorage.removeItem("stage_current_user");
+                setCurrentUser(null);
+                setToken(null);
+              }
+            });
         }
       } else {
         setCurrentUser(null);
@@ -873,14 +896,6 @@ export function StageStoreProvider({
   const login = async (email: string, password?: string, demoRole?: string): Promise<User> => {
     setIsLoading(true);
     try {
-      if (password) {
-        try {
-          const v3Res = await api.v3Login({ email, password });
-          localStorage.setItem("stage_v3_auth_token", v3Res.token);
-        } catch {
-          // Non-fatal if v3 auth is unavailable for this account
-        }
-      }
       const res = await api.login({ email, password, demoRole });
       setCurrentUser(res.user);
       setToken(res.token);
@@ -889,6 +904,7 @@ export function StageStoreProvider({
       }
       try {
         localStorage.setItem("stage_auth_token", res.token);
+        localStorage.setItem("stage_v3_auth_token", res.token);
         localStorage.setItem("stage_current_user", JSON.stringify(res.user));
       } catch {
         // Ignore
@@ -900,6 +916,8 @@ export function StageStoreProvider({
         (p) => p.email.toLowerCase() === email.toLowerCase() || p.role === demoRole
       );
       if (matched) {
+        localStorage.removeItem("stage_auth_token");
+        localStorage.removeItem("stage_v3_auth_token");
         setCurrentUser(matched);
         setToken(`mock-tok-${Date.now()}`);
         if (matched.role !== "admin") {
@@ -926,6 +944,7 @@ export function StageStoreProvider({
       }
       try {
         localStorage.setItem("stage_auth_token", res.token);
+        localStorage.setItem("stage_v3_auth_token", res.token);
         localStorage.setItem("stage_current_user", JSON.stringify(res.user));
       } catch {
         // Ignore
@@ -933,6 +952,8 @@ export function StageStoreProvider({
       return res.user;
     } catch (err: any) {
       console.warn("Using offline demo persona fallback for", targetRole);
+      localStorage.removeItem("stage_auth_token");
+      localStorage.removeItem("stage_v3_auth_token");
       const persona = DEMO_PERSONAS[targetRole] || DEMO_PERSONAS.performer;
       setCurrentUser(persona);
       setToken(`mock-tok-${Date.now()}`);
@@ -971,6 +992,7 @@ export function StageStoreProvider({
       }
       try {
         localStorage.setItem("stage_auth_token", res.token);
+        localStorage.setItem("stage_v3_auth_token", res.token);
         localStorage.setItem("stage_current_user", JSON.stringify(res.user));
       } catch {
         // Ignore
@@ -978,6 +1000,8 @@ export function StageStoreProvider({
       return res.user;
     } catch (err: any) {
       // Offline fallback
+      localStorage.removeItem("stage_auth_token");
+      localStorage.removeItem("stage_v3_auth_token");
       const newUser: User = {
         id: `usr-${Date.now()}`,
         name: payload.name,
@@ -1437,32 +1461,7 @@ export function StageStoreProvider({
       );
       return entry;
     } catch (err: unknown) {
-      console.warn("Falling back to local voluntary contribution:", err);
-      const targetCause = causes.find((c) => c.id === causeId) || causes[0];
-      const fallbackEntry: LedgerEntry = {
-        id: `vol-${Date.now()}`,
-        causeId: targetCause.id,
-        causeTitle: targetCause.title,
-        eventId: eventId || "direct-campaign",
-        eventTitle: "Voluntary Community Donation",
-        performerName: donorName || "Rhea Sen",
-        venueName: "Direct Impact Endowment",
-        date: new Date().toISOString().split("T")[0],
-        ticketsSold: 0,
-        grossProceeds: amount,
-        pledgedPercentage: 100,
-        impactAmount: amount,
-        currency: "₹",
-        verificationStatus: "verified",
-        contributionType: "voluntary_donation",
-      };
-      setLedger((prev) => [fallbackEntry, ...prev]);
-      setCauses((prev) =>
-        prev.map((c) =>
-          c.id === causeId ? { ...c, currentAmount: c.currentAmount + amount } : c
-        )
-      );
-      return fallbackEntry;
+      throw err;
     }
   };
 
@@ -1484,30 +1483,15 @@ export function StageStoreProvider({
     }
   ): Promise<AudienceBooking> => {
     try {
-      const hasV3Token =
-        typeof window !== "undefined" && Boolean(localStorage.getItem("stage_v3_auth_token"));
-      const booking =
-        paymentOptions?.holdId || hasV3Token
-          ? (
-              await api.createV3Booking({
-                eventId,
-                ticketCount,
-                attendeeName,
-                attendeeEmail,
-                purchaserPhone,
-                attendees,
-                ...paymentOptions,
-              })
-            ).booking
-          : await api.createBooking({
-              eventId,
-              ticketCount,
-              attendeeName,
-              attendeeEmail,
-              purchaserPhone,
-              attendees,
-              ...paymentOptions,
-            });
+      const { booking } = await api.createV3Booking({
+        eventId,
+        ticketCount,
+        attendeeName,
+        attendeeEmail,
+        purchaserPhone,
+        attendees,
+        ...paymentOptions,
+      });
 
       setBookings((prev) => [booking, ...prev]);
 
@@ -1549,68 +1533,7 @@ export function StageStoreProvider({
 
       return booking;
     } catch (err: unknown) {
-      if (err && typeof err === "object" && "status" in err) {
-        throw err;
-      }
-      console.warn("Falling back to local booking:", err);
-      const event = events.find((e) => e.id === eventId) || events[0];
-      const match = event.seats.priceLabel.match(/\d[\d,]*/);
-      const ticketPrice = match
-        ? parseInt(match[0].replace(/,/g, ""), 10)
-        : 450;
-      const totalPaid = ticketPrice * ticketCount;
-      const causeContrib = event.linkedCause
-        ? Math.round(
-            totalPaid * (event.linkedCause.percentageContribution / 100)
-          )
-        : 0;
-
-      const fallbackBooking: AudienceBooking = {
-        id: `book-${Date.now()}`,
-        bookingCode: `STG-${Math.floor(1000 + Math.random() * 9000)}-${event.location.city.slice(0, 3).toUpperCase()}`,
-        eventId: event.id,
-        eventTitle: event.title,
-        eventArtForm: event.artForm,
-        eventDate: event.date,
-        eventTime: event.time,
-        venueName: event.location.venueName,
-        city: event.location.city,
-        ticketCount,
-        totalPaid,
-        currency: "₹",
-        attendeeName,
-        attendeeEmail,
-        linkedCauseName: event.linkedCause?.name,
-        causeContributionAmount: causeContrib,
-        bookedAt: new Date().toISOString(),
-        qrCodePlaceholder: `STG-PASS-${Date.now()}`,
-        status: "confirmed",
-      };
-
-      setBookings((prev) => [fallbackBooking, ...prev]);
-      setEvents((prev) =>
-        prev.map((e) => {
-          if (e.id === event.id) {
-            const newAvail = Math.max(0, e.seats.available - ticketCount);
-            return {
-              ...e,
-              seats: {
-                ...e.seats,
-                available: newAvail,
-                status:
-                  newAvail <= 5
-                    ? "limited"
-                    : newAvail === 0
-                    ? "sold_out"
-                    : e.seats.status,
-              },
-            };
-          }
-          return e;
-        })
-      );
-
-      return fallbackBooking;
+      throw err;
     }
   };
 

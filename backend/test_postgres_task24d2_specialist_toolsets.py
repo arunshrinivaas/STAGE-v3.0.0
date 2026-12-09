@@ -22,6 +22,7 @@ from app.agents.impact_flow.pg_tools import IMPACT_FLOW_PG_TOOLS, get_impact_flo
 from app.agents.local_operator.pg_tools import LOCAL_OPERATOR_PG_TOOLS, get_local_operator_adk_tools
 from app.agents.pg_tools_base import TrustedToolContext, execute_specialist_tool
 from app.agents.stage_match.pg_tools import STAGE_MATCH_PG_TOOLS, get_stage_match_adk_tools
+from app.repositories.agentic import AgenticRepository
 from app.repositories.causes import CausesRepository
 from app.repositories.civic_cases import CivicCasesRepository
 from app.repositories.events import EventsRepository
@@ -350,9 +351,66 @@ async def test_all_five_postgres_specialist_toolsets_and_security_boundaries(mon
             )
             assert cm_contacts.success is True
 
-            cm_draft = await execute_specialist_tool(
+            # Without approval_reference, approval-gated draft tool fails closed
+            cm_draft_denied = await execute_specialist_tool(
                 _tool_by_name(COMMUNICATIONS_PG_TOOLS, "pg_prepare_message_draft"),
                 trusted_ctx=ctx1,
+                raw_input={
+                    "recipient_type": "civic_authority",
+                    "recipient_name": "Chennai Permits Cell",
+                    "recipient_email": "permits@chennai.example.org",
+                    "subject": "Permission Enquiry",
+                    "body_text": "Requesting acoustic hall permission guidance.",
+                    "action_category": "civic_authority_correspondence",
+                },
+            )
+            assert cm_draft_denied.success is False
+
+            arepo = AgenticRepository(session)
+            t_24d2 = await arepo.create_task(
+                user_id=org1.id,
+                title="24d2 draft approval",
+                objective="24d2 draft approval",
+            )
+            s_24d2 = await arepo.create_step(
+                task_id=t_24d2.id,
+                step_order=1,
+                specialist_agent="communications",
+                title="Draft message",
+                description="Draft message",
+                action_category="civic_authority_correspondence",
+                requires_approval=True,
+            )
+            a_24d2 = await arepo.create_approval(
+                task_id=t_24d2.id,
+                step_id=s_24d2.id,
+                user_id=org1.id,
+                action_category="civic_authority_correspondence",
+                specialist_agent="communications",
+                title="Approve draft message",
+                reason="Test approval",
+                consequence="Creates draft",
+                proposed_payload={
+                    "recipient_type": "civic_authority",
+                    "recipient_name": "Chennai Permits Cell",
+                    "recipient_email": "permits@chennai.example.org",
+                    "subject": "Permission Enquiry",
+                    "body_text": "Requesting acoustic hall permission guidance.",
+                    "action_category": "civic_authority_correspondence",
+                },
+            )
+            await arepo.decide_approval(approval_id=a_24d2.id, status="APPROVED", decided_by=org1.id)
+            ctx1_appr = TrustedToolContext(
+                session=session,
+                current_user=org1,
+                task_id=t_24d2.id,
+                step_id=s_24d2.id,
+                approval_reference=a_24d2.id,
+            )
+
+            cm_draft = await execute_specialist_tool(
+                _tool_by_name(COMMUNICATIONS_PG_TOOLS, "pg_prepare_message_draft"),
+                trusted_ctx=ctx1_appr,
                 raw_input={
                     "recipient_type": "civic_authority",
                     "recipient_name": "Chennai Permits Cell",
@@ -391,9 +449,41 @@ async def test_all_five_postgres_specialist_toolsets_and_security_boundaries(mon
             assert lo_adapters.success is True
             assert len(lo_adapters.data["adapters"]) == 3  # type: ignore[index]
 
+            s_sched = await arepo.create_step(
+                task_id=t_24d2.id,
+                step_order=2,
+                specialist_agent="local_operator",
+                title="Propose schedule preview",
+                description="Propose schedule preview",
+                action_category="calendar_sync",
+                requires_approval=True,
+            )
+            a_sched = await arepo.create_approval(
+                task_id=t_24d2.id,
+                step_id=s_sched.id,
+                user_id=org1.id,
+                action_category="calendar_sync",
+                specialist_agent="local_operator",
+                title="Approve schedule preview",
+                reason="Test approval",
+                consequence="Creates schedule preview",
+                proposed_payload={
+                    "objective": "Concert on December 20, 2026 in Chennai; remind me 3 days before",
+                    "city": "Chennai",
+                },
+            )
+            await arepo.decide_approval(approval_id=a_sched.id, status="APPROVED", decided_by=org1.id)
+            ctx1_sched_appr = TrustedToolContext(
+                session=session,
+                current_user=org1,
+                task_id=t_24d2.id,
+                step_id=s_sched.id,
+                approval_reference=a_sched.id,
+            )
+
             lo_sched = await execute_specialist_tool(
                 _tool_by_name(LOCAL_OPERATOR_PG_TOOLS, "pg_propose_schedule_or_sync_preview"),
-                trusted_ctx=ctx1,
+                trusted_ctx=ctx1_sched_appr,
                 raw_input={
                     "objective": "Concert on December 20, 2026 in Chennai; remind me 3 days before",
                     "city": "Chennai",

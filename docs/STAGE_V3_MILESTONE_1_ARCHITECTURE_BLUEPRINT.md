@@ -1,5 +1,7 @@
 # STAGE v3.0.0 — Milestone 1: Architecture and Migration Blueprint
 
+> **Historical / Superseded Notice:** This Milestone 1 design blueprint predates Tasks 12–27.7 and is preserved for historical context. For the current authoritative architecture, see [STAGE_V3_MASTER_ARCHITECTURE.md](STAGE_V3_MASTER_ARCHITECTURE.md), [STAGE_V3_DATABASE_REFERENCE.md](STAGE_V3_DATABASE_REFERENCE.md), and [STAGE_V3_IMPLEMENTATION_STATUS.md](STAGE_V3_IMPLEMENTATION_STATUS.md).
+
 **Repository:** `https://github.com/arunshrinivaas/STAGE-v2.0.0`  
 **Workspace:** `/Users/arun/Documents/STAGE/STAGE v3.0.0`  
 **Baseline Commit:** `3a20f100ca7db64dd3edca47cf00819b50e14d25` (`3a20f10`)  

@@ -1,16 +1,11 @@
 """CivicAssist specialist agent definition using Google ADK."""
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 from google.adk.agents.llm_agent import LlmAgent
 from google.adk.models.google_llm import Gemini
 from google.genai import types
+from app.agents.pg_tools_base import TrustedToolContext
 from app.config import settings
-from .tools import (
-    classify_venue,
-    retrieve_permission_guidelines,
-    generate_permission_checklist,
-    draft_permission_letter,
-)
-from .rag import retrieve_civic_guidance_rag
+from .pg_tools import get_civic_assist_adk_tools
 
 CIVIC_ASSIST_INSTRUCTION = """You are CivicAssist, the specialist agent for STAGE responsible for helping artists and event organisers understand venue permissions, civic regulations, and administrative compliance.
 
@@ -29,7 +24,14 @@ Strict Execution Boundaries:
 - Do NOT generate fabricated citations; only cite identifiable corpus documents (DOC-CIVIC-001 through DOC-CIVIC-004).
 """
 
-def create_civic_assist_agent(model: Optional[Union[str, Gemini]] = None) -> LlmAgent:
+def _unauthenticated_ctx_provider() -> TrustedToolContext:
+    raise PermissionError("Authenticated TrustedToolContext is required to execute civic_assist tools.")
+
+
+def create_civic_assist_agent(
+    model: Optional[Union[str, Gemini]] = None,
+    ctx_provider: Optional[Callable[[], TrustedToolContext]] = None,
+) -> LlmAgent:
     """Instantiate the CivicAssist ADK specialist agent."""
     if isinstance(model, Gemini):
         selected_model = model
@@ -37,17 +39,12 @@ def create_civic_assist_agent(model: Optional[Union[str, Gemini]] = None) -> Llm
         selected_model = Gemini(model=model, client_kwargs={"http_options": types.HttpOptions(timeout=20_000)})
     else:
         selected_model = Gemini(model=settings.ai_model, client_kwargs={"http_options": types.HttpOptions(timeout=20_000)})
+    resolved_ctx_provider = ctx_provider or _unauthenticated_ctx_provider
     return LlmAgent(
         name="civic_assist",
         description="Specialist agent that analyzes venue regulations, retrieves identifiable corpus guidance via RAG, generates permission checklists, and drafts formal permission letters.",
         instruction=CIVIC_ASSIST_INSTRUCTION,
         model=selected_model,
-        tools=[
-            classify_venue,
-            retrieve_permission_guidelines,
-            retrieve_civic_guidance_rag,
-            generate_permission_checklist,
-            draft_permission_letter,
-        ],
+        tools=get_civic_assist_adk_tools(ctx_provider=resolved_ctx_provider),
     )
 

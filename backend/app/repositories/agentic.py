@@ -1,9 +1,10 @@
 """PostgreSQL repository for STAGE Agentic Operating Core (Task 21A)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -123,6 +124,7 @@ class AgenticStepRecord(BaseModel):
     action_category: str
     tool_name: str | None = None
     depends_on_step_ids: list[str] = Field(default_factory=list)
+    delegation_id: str | None = None
     status: AgenticStepStatus = "PENDING"
     requires_approval: bool = False
     input_payload: dict[str, Any] = Field(default_factory=dict)
@@ -168,6 +170,8 @@ class AgenticApprovalRecord(BaseModel):
     decision_note: str | None = None
     decided_by: str | None = None
     decided_at: datetime | None = None
+    expires_at: datetime | None = None
+    payload_digest: str | None = None
     created_at: datetime
 
     @field_validator("proposed_payload", mode="before")
@@ -230,15 +234,24 @@ _TASK_COLS = """
 """
 _STEP_COLS = """
     id, task_id, step_order, title, description, specialist_agent,
-    action_category, tool_name, depends_on_step_ids, status,
+    action_category, tool_name, depends_on_step_ids, delegation_id, status,
     requires_approval, input_payload, output_payload, error_message,
     retry_count, started_at, completed_at, created_at
 """
 _APPROVAL_COLS = """
     id, task_id, step_id, user_id, action_category, specialist_agent,
     title, reason, consequence, proposed_payload, status,
-    decision_note, decided_by, decided_at, created_at
+    decision_note, decided_by, decided_at, expires_at, payload_digest, created_at
 """
+
+
+def compute_approval_payload_digest(payload: dict[str, Any] | None) -> str:
+    """Compute canonical SHA-256 digest of an approval's action payload (excluding internal metadata)."""
+    raw = dict(payload or {})
+    for k in ("_consumed", "_bound_tool", "_bound_agent", "_bound_delegation_id", "approval_id"):
+        raw.pop(k, None)
+    canonical = json.dumps(raw, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 _POLICY_COLS = """
     id, user_id, name, description, scope, action_category,
     autonomy_level, requires_approval, conditions_json, enabled,
@@ -249,6 +262,10 @@ _AUDIT_COLS = """
     actor_type, event_type, previous_status, new_status,
     message, metadata_json, created_at
 """
+
+
+class LeaseLostError(RuntimeError):
+    """Raised when a worker attempts to mutate a task or step after losing its lease."""
 
 
 class AgenticRepository(BaseAsyncRepository):
@@ -432,11 +449,12 @@ class AgenticRepository(BaseAsyncRepository):
         stmt = text(
             """
             UPDATE agentic_tasks
-            SET lease_expires_at = NOW() + make_interval(secs => :lease_seconds),
-                heartbeat_at = NOW(),
-                updated_at = NOW()
+            SET lease_expires_at = clock_timestamp() + make_interval(secs => :lease_seconds),
+                heartbeat_at = clock_timestamp(),
+                updated_at = clock_timestamp()
             WHERE id = :task_id
               AND locked_by = :worker_id
+              AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())
             RETURNING id
             """
         )
@@ -479,7 +497,7 @@ class AgenticRepository(BaseAsyncRepository):
                 updated_at = NOW()
             WHERE locked_by IS NOT NULL
               AND lease_expires_at IS NOT NULL
-              AND lease_expires_at < NOW()
+              AND lease_expires_at < clock_timestamp()
               AND status IN ('SUBMITTED', 'PLANNING', 'READY', 'RUNNING', 'VERIFYING')
             RETURNING id, user_id, status, locked_by AS previous_worker
             """
@@ -502,6 +520,7 @@ class AgenticRepository(BaseAsyncRepository):
         current_step_index: int | None = None,
         retry_count: int | None = None,
         execution_mode: str | None = None,
+        expected_worker_id: str | None = None,
     ) -> AgenticTaskRecord:
         current = await self.get_task(task_id)
         if current is None:
@@ -509,6 +528,12 @@ class AgenticRepository(BaseAsyncRepository):
         if current.status != new_status and new_status not in VALID_TASK_TRANSITIONS.get(current.status, frozenset()):
             raise ValueError(f"Invalid task transition: {current.status} -> {new_status}")
 
+        eff_worker = expected_worker_id or getattr(self, "_fenced_worker_id", None)
+        fence_sql = (
+            " AND locked_by = :expected_worker_id AND (lease_expires_at IS NULL OR lease_expires_at > clock_timestamp())"
+            if eff_worker
+            else ""
+        )
         stmt = text(
             f"""
             UPDATE agentic_tasks
@@ -527,25 +552,31 @@ class AgenticRepository(BaseAsyncRepository):
                     ELSE completed_at
                 END,
                 updated_at = NOW()
-            WHERE id = :task_id
+            WHERE id = :task_id{fence_sql}
             RETURNING {_TASK_COLS}
             """
         )
+        params: dict[str, Any] = {
+            "task_id": task_id,
+            "new_status": new_status,
+            "plan_summary": plan_summary,
+            "result_summary": result_summary,
+            "error_message": error_message,
+            "step_idx": current_step_index,
+            "retry_count": retry_count,
+            "execution_mode": execution_mode,
+        }
+        if eff_worker:
+            params["expected_worker_id"] = eff_worker
         row = await self._fetch_one_mapping(
             stmt,
-            {
-                "task_id": task_id,
-                "new_status": new_status,
-                "plan_summary": plan_summary,
-                "result_summary": result_summary,
-                "error_message": error_message,
-                "step_idx": current_step_index,
-                "retry_count": retry_count,
-                "execution_mode": execution_mode,
-            },
+            params,
             operation="agentic.transition_task",
         )
-        assert row is not None
+        if row is None:
+            if eff_worker:
+                raise LeaseLostError(f"Worker '{eff_worker}' lost lease on task '{task_id}'.")
+            raise ValueError(f"Agentic task '{task_id}' not found during transition.")
         return AgenticTaskRecord.model_validate(row)
 
     # ------------------------------------------------------------------
@@ -563,6 +594,7 @@ class AgenticRepository(BaseAsyncRepository):
         action_category: str,
         tool_name: str | None = None,
         depends_on_step_ids: list[str] | None = None,
+        delegation_id: str | None = None,
         status: AgenticStepStatus = "PENDING",
         requires_approval: bool = False,
         input_payload: dict[str, Any] | None = None,
@@ -574,12 +606,12 @@ class AgenticRepository(BaseAsyncRepository):
             INSERT INTO agentic_task_steps (
                 id, task_id, step_order, title, description,
                 specialist_agent, action_category, tool_name,
-                depends_on_step_ids, status, requires_approval, input_payload
+                depends_on_step_ids, delegation_id, status, requires_approval, input_payload
             )
             VALUES (
                 :id, :task_id, :step_order, :title, :description,
                 :specialist_agent, :action_category, :tool_name,
-                CAST(:deps AS jsonb), :status, :requires_approval, CAST(:input_payload AS jsonb)
+                CAST(:deps AS jsonb), :delegation_id, :status, :requires_approval, CAST(:input_payload AS jsonb)
             )
             RETURNING {_STEP_COLS}
             """
@@ -596,6 +628,7 @@ class AgenticRepository(BaseAsyncRepository):
                 "action_category": action_category,
                 "tool_name": tool_name,
                 "deps": json.dumps(depends_on_step_ids or []),
+                "delegation_id": delegation_id,
                 "status": status,
                 "requires_approval": requires_approval,
                 "input_payload": json.dumps(input_payload or {}, default=str),
@@ -633,7 +666,15 @@ class AgenticRepository(BaseAsyncRepository):
         error_message: str | None = None,
         retry_count: int | None = None,
         requires_approval: bool | None = None,
+        expected_worker_id: str | None = None,
     ) -> AgenticStepRecord | None:
+        eff_worker = expected_worker_id or getattr(self, "_fenced_worker_id", None)
+        fence_sql = (
+            " AND EXISTS (SELECT 1 FROM agentic_tasks t WHERE t.id = agentic_task_steps.task_id "
+            "AND t.locked_by = :expected_worker_id AND (t.lease_expires_at IS NULL OR t.lease_expires_at > NOW()))"
+            if eff_worker
+            else ""
+        )
         stmt = text(
             f"""
             UPDATE agentic_task_steps
@@ -653,22 +694,27 @@ class AgenticRepository(BaseAsyncRepository):
                     WHEN :status IN ('COMPLETED', 'SKIPPED', 'CANCELLED') THEN COALESCE(completed_at, NOW())
                     ELSE completed_at
                 END
-            WHERE id = :step_id
+            WHERE id = :step_id{fence_sql}
             RETURNING {_STEP_COLS}
             """
         )
+        params: dict[str, Any] = {
+            "step_id": step_id,
+            "status": status,
+            "output_payload": json.dumps(output_payload, default=str) if output_payload is not None else None,
+            "error_message": error_message,
+            "retry_count": retry_count,
+            "requires_approval": requires_approval,
+        }
+        if eff_worker:
+            params["expected_worker_id"] = eff_worker
         row = await self._fetch_one_mapping(
             stmt,
-            {
-                "step_id": step_id,
-                "status": status,
-                "output_payload": json.dumps(output_payload, default=str) if output_payload is not None else None,
-                "error_message": error_message,
-                "retry_count": retry_count,
-                "requires_approval": requires_approval,
-            },
+            params,
             operation="agentic.update_step",
         )
+        if row is None and eff_worker:
+            raise LeaseLostError(f"Worker '{eff_worker}' lost lease while updating step '{step_id}'.")
         return AgenticStepRecord.model_validate(row) if row is not None else None
 
     # ------------------------------------------------------------------
@@ -688,20 +734,27 @@ class AgenticRepository(BaseAsyncRepository):
         consequence: str,
         proposed_payload: dict[str, Any] | None = None,
         approval_id: str | None = None,
+        ttl_minutes: int = 1440,
+        payload_digest: str | None = None,
     ) -> AgenticApprovalRecord:
         aid = approval_id or f"aapp-{uuid.uuid4().hex[:12]}"
+        ttl = max(1, min(ttl_minutes, 60 * 24 * 30))
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=ttl)
+        digest = payload_digest or compute_approval_payload_digest(proposed_payload)
         row = await self._fetch_one_mapping(
             text(
                 f"""
                 INSERT INTO agentic_approvals (
                     id, task_id, step_id, user_id, action_category,
                     specialist_agent, title, reason, consequence,
-                    proposed_payload, status
+                    proposed_payload, status, expires_at, payload_digest
                 )
                 VALUES (
                     :id, :task_id, :step_id, :user_id, :action_category,
                     :specialist_agent, :title, :reason, :consequence,
-                    CAST(:proposed_payload AS jsonb), 'PENDING'
+                    CAST(:proposed_payload AS jsonb), 'PENDING',
+                    :expires_at,
+                    :payload_digest
                 )
                 RETURNING {_APPROVAL_COLS}
                 """
@@ -717,6 +770,8 @@ class AgenticRepository(BaseAsyncRepository):
                 "reason": reason,
                 "consequence": consequence,
                 "proposed_payload": json.dumps(proposed_payload or {}, default=str),
+                "expires_at": expires_at,
+                "payload_digest": digest,
             },
             operation="agentic.create_approval",
         )
@@ -756,6 +811,27 @@ class AgenticRepository(BaseAsyncRepository):
         )
         return [AgenticApprovalRecord.model_validate(r) for r in rows]
 
+    async def list_approvals_for_task(
+        self,
+        *,
+        task_id: str,
+        limit: int = 200,
+    ) -> list[AgenticApprovalRecord]:
+        rows = await self._fetch_all_mappings(
+            text(
+                f"""
+                SELECT {_APPROVAL_COLS}
+                FROM agentic_approvals
+                WHERE task_id = :task_id
+                ORDER BY created_at DESC, id DESC
+                LIMIT :limit
+                """
+            ),
+            {"task_id": task_id, "limit": limit},
+            operation="agentic.list_approvals_for_task",
+        )
+        return [AgenticApprovalRecord.model_validate(r) for r in rows]
+
     async def decide_approval(
         self,
         *,
@@ -774,6 +850,7 @@ class AgenticRepository(BaseAsyncRepository):
                     decided_at = NOW()
                 WHERE id = :approval_id
                   AND status = 'PENDING'
+                  AND (expires_at IS NULL OR expires_at > NOW())
                 RETURNING {_APPROVAL_COLS}
                 """
             ),
@@ -784,6 +861,73 @@ class AgenticRepository(BaseAsyncRepository):
                 "decision_note": decision_note,
             },
             operation="agentic.decide_approval",
+        )
+        return AgenticApprovalRecord.model_validate(row) if row is not None else None
+
+    async def get_step_approval(
+        self,
+        *,
+        task_id: str,
+        step_id: str,
+    ) -> AgenticApprovalRecord | None:
+        row = await self._fetch_one_mapping(
+            text(
+                f"""
+                SELECT {_APPROVAL_COLS}
+                FROM agentic_approvals
+                WHERE task_id = :task_id
+                  AND step_id = :step_id
+                ORDER BY created_at DESC, id DESC
+                LIMIT 1
+                """
+            ),
+            {"task_id": task_id, "step_id": step_id},
+            operation="agentic.get_step_approval",
+        )
+        return AgenticApprovalRecord.model_validate(row) if row is not None else None
+
+    async def consume_approval(
+        self,
+        *,
+        approval_id: str,
+        step_id: str | None = None,
+        bound_tool: str | None = None,
+        expected_payload_digest: str | None = None,
+    ) -> AgenticApprovalRecord | None:
+        row = await self._fetch_one_mapping(
+            text(
+                f"""
+                UPDATE agentic_approvals
+                SET proposed_payload = jsonb_set(
+                        COALESCE(proposed_payload, '{{}}'::jsonb),
+                        '{{_consumed}}',
+                        'true'::jsonb,
+                        true
+                    )
+                WHERE id = :approval_id
+                  AND status = 'APPROVED'
+                  AND (expires_at IS NULL OR expires_at > NOW())
+                  AND COALESCE(proposed_payload->>'_consumed', 'false') != 'true'
+                  AND (CAST(:step_id AS text) IS NULL OR step_id = CAST(:step_id AS text))
+                  AND (
+                        CAST(:bound_tool AS text) IS NULL
+                        OR COALESCE(proposed_payload->>'_bound_tool', '') IN ('', CAST(:bound_tool AS text))
+                  )
+                  AND (
+                        CAST(:payload_digest AS text) IS NULL
+                        OR payload_digest IS NULL
+                        OR payload_digest = CAST(:payload_digest AS text)
+                  )
+                RETURNING {_APPROVAL_COLS}
+                """
+            ),
+            {
+                "approval_id": approval_id,
+                "step_id": step_id,
+                "bound_tool": bound_tool,
+                "payload_digest": expected_payload_digest,
+            },
+            operation="agentic.consume_approval",
         )
         return AgenticApprovalRecord.model_validate(row) if row is not None else None
 

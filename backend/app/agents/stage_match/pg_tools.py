@@ -205,7 +205,7 @@ def compute_deterministic_venue_score(
 
 
 def _can_view_venue(venue: StageVenueRecord, ctx: TrustedToolContext) -> bool:
-    if venue.is_published:
+    if venue.is_published and venue.status == "published":
         return True
     if ctx.current_user.role == "admin":
         return True
@@ -352,6 +352,94 @@ async def _handle_score_venue_match(ctx: TrustedToolContext, params: ScoreVenueM
     return ToolHandlerOutput(data=scored, sources=["postgresql:stage_venues"])
 
 
+class AssessVenueSuitabilityInput(BaseModel):
+    venue_id: str
+    performance_genre: str
+    expected_audience: int
+    city: Optional[str] = None
+    required_equipment: List[str] = Field(default_factory=list)
+
+
+class AssessVenueSuitabilityOutput(BaseModel):
+    venue_id: str
+    suitability_score: float
+    suitable: bool
+    reasons: List[str] = Field(default_factory=list)
+    missing_requirements: List[str] = Field(default_factory=list)
+    commercial_commitment_made: bool = False
+
+
+async def _handle_assess_venue_suitability(
+    ctx: TrustedToolContext, params: AssessVenueSuitabilityInput
+) -> ToolHandlerOutput:
+    from app.repositories.provider_operations import ProviderOperationsRepository
+    from app.repositories.stage_venues import StageVenuesRepository
+
+    venues_repo = StageVenuesRepository(ctx.session)
+    ops_repo = ProviderOperationsRepository(ctx.session)
+    venue = await venues_repo.get_by_id(params.venue_id)
+    if venue is None or not _can_view_venue(venue, ctx):
+        return ToolHandlerOutput(
+            data=AssessVenueSuitabilityOutput(
+                venue_id=params.venue_id,
+                suitability_score=0.0,
+                suitable=False,
+                reasons=["Venue not found."],
+                missing_requirements=["Valid venue_id"],
+            ),
+            sources=["postgresql:stage_venues"],
+        )
+    profile = await ops_repo.get_profile(params.venue_id)
+    score = 0.0
+    reasons: List[str] = []
+    missing: List[str] = []
+
+    max_cap = (profile.max_capacity if profile and profile.max_capacity else None) or max(
+        venue.seated_capacity, venue.standing_capacity
+    )
+    if max_cap >= params.expected_audience:
+        score += 0.35
+        reasons.append(f"Capacity ({max_cap}) accommodates {params.expected_audience} attendees.")
+    else:
+        missing.append(f"Capacity ({max_cap}) is below expected audience ({params.expected_audience}).")
+
+    cats = (profile.permitted_categories_json if profile else None) or venue.suitable_categories
+    if any(params.performance_genre.lower() in c.lower() or c.lower() in params.performance_genre.lower() for c in cats):
+        score += 0.30
+        reasons.append(f"Genre '{params.performance_genre}' matches venue categories.")
+    else:
+        missing.append(f"Genre '{params.performance_genre}' is not listed in venue categories ({', '.join(cats)}).")
+
+    if not params.city or params.city.lower() == venue.city.lower():
+        score += 0.20
+        reasons.append(f"Location matches city '{venue.city}'.")
+    else:
+        missing.append(f"City mismatch: requested {params.city}, venue in {venue.city}.")
+
+    avail_equip = {str(e.get("name", "")).lower() for e in (profile.available_equipment_json if profile else [])}
+    avail_equip.update(a.lower() for a in venue.amenities)
+    if not params.required_equipment:
+        score += 0.15
+    else:
+        matched_eq = [eq for eq in params.required_equipment if any(eq.lower() in a or a in eq.lower() for a in avail_equip if a)]
+        score += 0.15 * (len(matched_eq) / len(params.required_equipment))
+        for eq in params.required_equipment:
+            if eq not in matched_eq:
+                missing.append(f"Equipment not confirmed at venue: {eq}")
+
+    return ToolHandlerOutput(
+        data=AssessVenueSuitabilityOutput(
+            venue_id=venue.id,
+            suitability_score=round(score, 3),
+            suitable=len(missing) == 0,
+            reasons=reasons,
+            missing_requirements=missing,
+            commercial_commitment_made=False,
+        ),
+        sources=["postgresql:stage_venues", "postgresql:venue_operations_profiles"],
+    )
+
+
 STAGE_MATCH_PG_TOOLS: List[SpecialistToolSpec] = [
     SpecialistToolSpec(
         metadata=ToolMetadata(
@@ -432,6 +520,22 @@ STAGE_MATCH_PG_TOOLS: List[SpecialistToolSpec] = [
         input_model=ScoreVenueMatchInput,
         output_model=ScoreVenueMatchOutput,
         handler=_handle_score_venue_match,
+    ),
+    SpecialistToolSpec(
+        metadata=ToolMetadata(
+            tool_name="pg_assess_venue_suitability",
+            specialist_owner="stage_match",
+            purpose="Explainably assess venue suitability against genre, capacity, city, and equipment without committing commercial terms.",
+            input_schema_name="AssessVenueSuitabilityInput",
+            output_schema_name="AssessVenueSuitabilityOutput",
+            data_sources=["postgresql:stage_venues", "postgresql:venue_operations_profiles"],
+            required_permissions=["provider", "organiser", "admin"],
+            action_kind="read_only",
+            requires_approval=False,
+        ),
+        input_model=AssessVenueSuitabilityInput,
+        output_model=AssessVenueSuitabilityOutput,
+        handler=_handle_assess_venue_suitability,
     ),
 ]
 

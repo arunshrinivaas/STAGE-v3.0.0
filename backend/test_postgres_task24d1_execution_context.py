@@ -15,6 +15,7 @@ from sqlalchemy import text
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import app.postgres as pg_mod
+from app.agents.communications.pg_tools import COMMUNICATIONS_PG_TOOLS
 from app.agents.orchestrator import ORCHESTRATOR_INSTRUCTION, create_stage_orchestrator
 from app.repositories.agentic import AgenticRepository
 from app.repositories.stage_venues import StageVenuesRepository
@@ -71,13 +72,28 @@ def test_output_validation_contracts_and_legacy_handling() -> None:
     assert bad_shape.valid is False
 
 
-def test_communications_specialist_registered_once_and_no_unrestricted_dispatch() -> None:
+@pytest.mark.asyncio
+async def test_communications_specialist_registered_once_and_no_unrestricted_dispatch() -> None:
     orch = create_stage_orchestrator()
     names = [a.name for a in orch.sub_agents]
     assert names.count("communications") == 1
     assert "communications" in ORCHESTRATOR_INSTRUCTION
     comms_agent = next(a for a in orch.sub_agents if a.name == "communications")
-    assert comms_agent.tools == []
+    expected_names = [s.metadata.tool_name for s in COMMUNICATIONS_PG_TOOLS]
+    assert [t.name for t in comms_agent.tools] == expected_names
+    # No unrestricted email dispatch tool is registered; draft tool requires confirmation
+    assert all("send" not in t.name for t in comms_agent.tools)
+    draft_tool = next(t for t in comms_agent.tools if t.name == "pg_prepare_message_draft")
+    assert getattr(draft_tool, "_require_confirmation", False) is True
+    # Invoking without an authenticated ctx_provider must fail closed
+    with pytest.raises(PermissionError):
+        await draft_tool.func(
+            recipient_type="venue",
+            recipient_name="Test Host",
+            recipient_email="host@example.com",
+            subject="Test Subject",
+            body_text="Test body text.",
+        )
 
 
 def test_agentic_repository_has_no_duplicate_lease_methods() -> None:

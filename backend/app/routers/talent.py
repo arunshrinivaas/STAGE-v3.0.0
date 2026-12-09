@@ -15,7 +15,8 @@ from app.routers.events import row_to_event, extract_and_sanitize_event_metadata
 from app.services.outbox import record_outbox_event
 from app.services.auth import require_role, get_current_user
 
-router = APIRouter(prefix="/api/talent", tags=["Open Talent Opportunities & Applications"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/talent/*`.
+router = APIRouter(prefix="/api/talent", tags=["Open Talent Opportunities & Applications (Deprecated)"], deprecated=True)
 
 MAX_APPLICATIONS_PER_SHOWCASE = 10
 INACTIVE_OPPORTUNITY_STATUSES = ("cancelled", "withdrawn", "unpublished", "draft", "closed")

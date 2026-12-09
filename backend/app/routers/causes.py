@@ -13,7 +13,8 @@ from app.services.outbox import record_outbox_event
 from app.services.auth import require_role, get_current_user
 from app.services.change_history import record_cause_modification, get_cause_change_history
 
-router = APIRouter(prefix="/api", tags=["Causes & Contributions"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/causes` & `/api/v3/contributions`.
+router = APIRouter(prefix="/api", tags=["Causes & Contributions (Deprecated)"], deprecated=True)
 
 def row_to_cause(r) -> CauseResponse:
     keys = set(r.keys()) if hasattr(r, "keys") else ()

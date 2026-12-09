@@ -31,12 +31,13 @@ import { LedgerDetailsModal } from "@/components/dashboard/LedgerDetailsModal";
 import { RequestDetailsModal } from "@/components/requests/RequestDetailsModal";
 import { ReturnRequestModal } from "@/components/requests/ReturnRequestModal";
 import { OrganiserImpactFlowCopilot } from "@/components/dashboard/OrganiserImpactFlowCopilot";
+import { EventCivicPermissionsWorkspace } from "@/components/civic/EventCivicPermissionsWorkspace";
 import { useStageStore } from "@/context/StageStoreContext";
 import { LedgerEntry, PerformanceEvent, PerformanceRequest, SocialCause } from "@/types";
 
 export default function CauseOrganiserDashboardPage() {
   const { causes, ledger, events, requests, updateRequestStatus, currentUser, refreshData } = useStageStore();
-  const [activeTab, setActiveTab] = useState<"campaigns" | "events" | "pitches" | "ledger">("campaigns");
+  const [activeTab, setActiveTab] = useState<"campaigns" | "events" | "pitches" | "ledger" | "civic">("campaigns");
 
   // Modals state
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -324,9 +325,27 @@ export default function CauseOrganiserDashboardPage() {
             <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#C85A32]" />
           )}
         </button>
+
+        <button
+          onClick={() => setActiveTab("civic")}
+          className={`pb-3 font-medium transition-colors relative flex items-center gap-2 ${
+            activeTab === "civic"
+              ? "text-[#C85A32] font-semibold"
+              : "text-[#6B665E] hover:text-[#191817]"
+          }`}
+        >
+          <span>Civic Permissions</span>
+          {activeTab === "civic" && (
+            <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#C85A32]" />
+          )}
+        </button>
       </div>
 
       {/* TAB 1: CAMPAIGNS */}
+      {activeTab === "civic" && (
+        <EventCivicPermissionsWorkspace events={events} />
+      )}
+
       {activeTab === "campaigns" && (
         <div className="space-y-8 animate-in fade-in duration-200">
           <OrganiserImpactFlowCopilot

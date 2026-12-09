@@ -17,7 +17,8 @@ from app.services.auth import require_role
 from app.services.event_metadata import embed_event_metadata
 from app.services.change_history import record_event_modification
 
-router = APIRouter(prefix="/api/requests", tags=["Performance Requests"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/requests`.
+router = APIRouter(prefix="/api/requests", tags=["Performance Requests (Deprecated)"], deprecated=True)
 
 def row_to_request(r) -> PerformanceRequestResponse:
     history: List[RequestStatusHistoryEntry] = []

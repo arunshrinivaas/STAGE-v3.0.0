@@ -161,6 +161,20 @@ class CommunicationMessageRecord(BaseModel):
         return _coerce_json_dict(v)
 
 
+class CommunicationAttachmentRecord(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    message_id: str
+    user_id: str
+    filename: str
+    detected_mime_type: str
+    size_bytes: int
+    sha256_digest: str
+    content_bytes: bytes = Field(exclude=True)
+    created_at: datetime
+
+
 class CommunicationFollowupRecord(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -696,6 +710,112 @@ class AgenticCommsRepository(BaseAsyncRepository):
         )
         return [CommunicationMessageRecord.model_validate(r) for r in rows]
 
+    # --- Owner-Isolated Attachments (Task 26.3) ---
+    async def create_attachment(
+        self,
+        *,
+        attachment_id: str,
+        message_id: str,
+        user_id: str,
+        filename: str,
+        detected_mime_type: str,
+        size_bytes: int,
+        sha256_digest: str,
+        content_bytes: bytes,
+    ) -> CommunicationAttachmentRecord:
+        stmt = text(
+            """
+            INSERT INTO communication_attachments (
+                id, message_id, user_id, filename, detected_mime_type,
+                size_bytes, sha256_digest, content_bytes
+            )
+            VALUES (
+                :id, :mid, :uid, :fn, :mime, :sz, :sha, :bytes
+            )
+            RETURNING id, message_id, user_id, filename, detected_mime_type,
+                      size_bytes, sha256_digest, content_bytes, created_at
+            """
+        )
+        row = await self._fetch_one_mapping(
+            stmt,
+            {
+                "id": attachment_id,
+                "mid": message_id,
+                "uid": user_id,
+                "fn": filename,
+                "mime": detected_mime_type,
+                "sz": size_bytes,
+                "sha": sha256_digest,
+                "bytes": content_bytes,
+            },
+            operation="agentic_comms.create_attachment",
+        )
+        assert row is not None
+        return CommunicationAttachmentRecord.model_validate(row)
+
+    async def list_attachments_for_message(
+        self,
+        *,
+        message_id: str,
+        user_id: str,
+    ) -> list[CommunicationAttachmentRecord]:
+        rows = await self._fetch_all_mappings(
+            text(
+                """
+                SELECT id, message_id, user_id, filename, detected_mime_type,
+                       size_bytes, sha256_digest, content_bytes, created_at
+                FROM communication_attachments
+                WHERE message_id = :mid AND user_id = :uid
+                ORDER BY created_at ASC, id ASC
+                """
+            ),
+            {"mid": message_id, "uid": user_id},
+            operation="agentic_comms.list_attachments_for_message",
+        )
+        return [CommunicationAttachmentRecord.model_validate(r) for r in rows]
+
+    async def get_attachment_for_user(
+        self,
+        *,
+        attachment_id: str,
+        message_id: str,
+        user_id: str,
+    ) -> CommunicationAttachmentRecord | None:
+        row = await self._fetch_one_mapping(
+            text(
+                """
+                SELECT id, message_id, user_id, filename, detected_mime_type,
+                       size_bytes, sha256_digest, content_bytes, created_at
+                FROM communication_attachments
+                WHERE id = :aid AND message_id = :mid AND user_id = :uid
+                LIMIT 1
+                """
+            ),
+            {"aid": attachment_id, "mid": message_id, "uid": user_id},
+            operation="agentic_comms.get_attachment_for_user",
+        )
+        return CommunicationAttachmentRecord.model_validate(row) if row is not None else None
+
+    async def delete_attachment_for_user(
+        self,
+        *,
+        attachment_id: str,
+        message_id: str,
+        user_id: str,
+    ) -> bool:
+        row = await self._fetch_one_mapping(
+            text(
+                """
+                DELETE FROM communication_attachments
+                WHERE id = :aid AND message_id = :mid AND user_id = :uid
+                RETURNING id
+                """
+            ),
+            {"aid": attachment_id, "mid": message_id, "uid": user_id},
+            operation="agentic_comms.delete_attachment_for_user",
+        )
+        return row is not None
+
     async def acquire_sending_lock(
         self,
         *,
@@ -746,6 +866,7 @@ class AgenticCommsRepository(BaseAsyncRepository):
         provider_thread_id: str | None = None,
         dispatch_attempts: int | None = None,
         last_error: str | None = None,
+        attachments_json: list[dict[str, Any]] | None = None,
         clear_error: bool = False,
         mark_sent: bool = False,
     ) -> CommunicationMessageRecord | None:
@@ -759,6 +880,7 @@ class AgenticCommsRepository(BaseAsyncRepository):
                     provider_message_id = COALESCE(CAST(:pmid AS text), provider_message_id),
                     provider_thread_id = COALESCE(CAST(:ptid AS text), provider_thread_id),
                     dispatch_attempts = COALESCE(CAST(:attempts AS integer), dispatch_attempts),
+                    attachments_json = COALESCE(CAST(:att AS jsonb), attachments_json),
                     last_error = CASE WHEN :clear_error THEN NULL ELSE COALESCE(CAST(:err AS text), last_error) END,
                     sent_at = CASE WHEN :mark_sent THEN COALESCE(sent_at, NOW()) ELSE sent_at END,
                     updated_at = NOW()
@@ -774,6 +896,7 @@ class AgenticCommsRepository(BaseAsyncRepository):
                 "pmid": provider_message_id,
                 "ptid": provider_thread_id,
                 "attempts": dispatch_attempts,
+                "att": json.dumps(attachments_json, default=str) if attachments_json is not None else None,
                 "err": last_error,
                 "clear_error": clear_error,
                 "mark_sent": mark_sent,

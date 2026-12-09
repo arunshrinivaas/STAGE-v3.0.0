@@ -340,6 +340,7 @@ export interface UserSettings {
   calendar_sync_enabled: boolean;
   calendar_provider: "download_ics" | "google" | "apple";
   reminder_advance_hours: number;
+  timezone?: string;
 }
 
 export interface ReminderItem {
@@ -684,6 +685,14 @@ export interface CommunicationAccount {
   last_error?: string | null;
 }
 
+export interface CommunicationAttachmentMeta {
+  attachment_id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256_digest?: string;
+}
+
 export interface CommunicationMessage {
   id: string;
   thread_id: string;
@@ -695,6 +704,7 @@ export interface CommunicationMessage {
   recipient_type: string;
   subject: string;
   body_text: string;
+  attachments_json?: CommunicationAttachmentMeta[];
   status:
     | "DRAFTED"
     | "AWAITING_APPROVAL"
@@ -740,13 +750,35 @@ export interface CommsWorkspaceResponse {
 
 export interface CivicRequirementItem {
   name: string;
-  applicability_status: "confirmed" | "potentially_applicable" | "not_applicable" | "unknown";
+  applicability_status:
+    | "confirmed"
+    | "potentially_applicable"
+    | "not_applicable"
+    | "NEEDS_VERIFICATION"
+    | "unknown";
   supporting_document?: string | null;
   source_excerpt?: string | null;
+  source_date_or_version?: string | null;
   jurisdiction?: string | null;
   confidence: number;
   missing_information: string[];
   recommended_next_action: string;
+}
+
+export interface CivicAuthority {
+  id: string;
+  jurisdiction: string;
+  authority_name: string;
+  department?: string | null;
+  geographic_coverage?: string | null;
+  official_website?: string | null;
+  verified_application_url?: string | null;
+  official_contact_json: Record<string, any>;
+  supported_submission_channels_json: string[];
+  verification_source?: string | null;
+  verification_status: "VERIFIED" | "PARTIALLY_VERIFIED" | "UNVERIFIED" | "STALE";
+  created_at: string;
+  updated_at: string;
 }
 
 export interface CivicPermissionCase {
@@ -754,17 +786,27 @@ export interface CivicPermissionCase {
   user_id: string;
   event_id?: string | null;
   task_id?: string | null;
+  schedule_id?: string | null;
   title: string;
   city?: string | null;
   jurisdiction?: string | null;
+  authority_id?: string | null;
   authority_name?: string | null;
   authority_email?: string | null;
   permission_type: string;
   status: string;
+  submission_channel?: string | null;
+  submission_reference?: string | null;
   requirements_json: CivicRequirementItem[];
   required_documents_json: Array<{ name: string; status: string; source_ref?: string | null }>;
   missing_information_json: string[];
   approval_evidence_json: Record<string, any>;
+  application_data_json?: Record<string, any>;
+  deadlines_json?: Record<string, any>;
+  correspondence_refs_json?: Array<Record<string, any>>;
+  document_ids_json?: string[];
+  assessment_inputs_json?: Record<string, any>;
+  last_status_note?: string | null;
   created_at: string;
   updated_at: string;
 }

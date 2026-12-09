@@ -19,6 +19,7 @@ class UserSettingsModel(BaseModel):
     calendar_sync_enabled: bool = False
     calendar_provider: str = Field("download_ics", description="download_ics, google, apple")
     reminder_advance_hours: int = 24
+    timezone: str = Field("Asia/Kolkata", description="User IANA timezone identifier")
 
 class UserSettingsUpdateRequest(BaseModel):
     theme: Optional[str] = None
@@ -34,6 +35,7 @@ class UserSettingsUpdateRequest(BaseModel):
     calendar_sync_enabled: Optional[bool] = None
     calendar_provider: Optional[str] = None
     reminder_advance_hours: Optional[int] = None
+    timezone: Optional[str] = None
 
 class ChangePasswordRequest(BaseModel):
     current_password: str

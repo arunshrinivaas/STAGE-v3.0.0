@@ -175,6 +175,47 @@ class VenueViewHoldService:
             )
         return len(expired_rows)
 
+    async def _require_event_viewer_access(
+        self,
+        event: Any,
+        current_user: Optional[UserRecord],
+    ) -> None:
+        """Enforce visibility policy for public, authenticated, and owner-only event/venue viewer data."""
+        is_admin = current_user is not None and current_user.role == "admin"
+        is_organiser = (
+            current_user is not None
+            and bool(getattr(event, "organiser_id", None))
+            and event.organiser_id == current_user.id
+        )
+        ev_status = str(getattr(event, "status", "") or "").lower()
+        opp_status = extract_and_sanitize_event_metadata(getattr(event, "description", None))[0].get("opportunity_status")
+        is_ev_public = (
+            ev_status in ("scheduled", "published", "approved", "upcoming", "active")
+            and opp_status not in ("unpublished", "draft")
+        )
+        if not is_ev_public and not is_admin and not is_organiser:
+            raise HTTPException(status_code=404, detail="Event not found.")
+
+        venue_id = getattr(event, "venue_id", None)
+        if venue_id:
+            vrow = (
+                await self.session.execute(
+                    text(
+                        "SELECT id, is_published, status, provider_id FROM stage_venues WHERE id = :vid LIMIT 1"
+                    ),
+                    {"vid": venue_id},
+                )
+            ).mappings().first()
+            is_venue_pub = vrow is not None and bool(vrow["is_published"]) and vrow["status"] == "published"
+            is_venue_owner = (
+                current_user is not None
+                and vrow is not None
+                and bool(vrow["provider_id"])
+                and vrow["provider_id"] == current_user.id
+            )
+            if not is_venue_pub and not is_admin and not is_organiser and not is_venue_owner:
+                raise HTTPException(status_code=404, detail="Event not found.")
+
     async def get_event_viewer_data(
         self,
         *,
@@ -184,6 +225,7 @@ class VenueViewHoldService:
         event = await self.events_repo.get_by_id(event_id)
         if event is None:
             raise HTTPException(status_code=404, detail="Event not found.")
+        await self._require_event_viewer_access(event, current_user)
 
         await self.expire_stale_holds(event_id)
 
@@ -361,6 +403,7 @@ class VenueViewHoldService:
         event = await self.events_repo.get_by_id(event_id)
         if event is None:
             raise HTTPException(status_code=404, detail="Event not found.")
+        await self._require_event_viewer_access(event, current_user)
         if event.status in ("cancelled", "completed"):
             raise HTTPException(status_code=400, detail=f"Cannot hold seats for {event.status} event.")
 
@@ -522,6 +565,10 @@ class VenueViewHoldService:
         return VenueViewHoldRecord.model_validate(dict(row))
 
     async def list_user_holds(self, *, event_id: str, current_user: UserRecord) -> List[VenueViewHoldRecord]:
+        event = await self.events_repo.get_by_id(event_id)
+        if event is None:
+            raise HTTPException(status_code=404, detail="Event not found.")
+        await self._require_event_viewer_access(event, current_user)
         await self.expire_stale_holds(event_id)
         rows = (
             await self.session.execute(

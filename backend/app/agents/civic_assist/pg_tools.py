@@ -221,6 +221,102 @@ async def _handle_prepare_civic_checklist(
     )
 
 
+class PrepareCivicDocumentInput(BaseModel):
+    case_id: str
+    document_title: Optional[str] = None
+    application_data: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PrepareCivicDocumentOutput(BaseModel):
+    case_id: str
+    case_status: str
+    document_id: str
+    document_title: str
+    ready_for_submission: bool
+    missing_fields: List[str] = Field(default_factory=list)
+
+
+class SubmitCivicCaseInput(BaseModel):
+    case_id: str
+    channel: str = "manual"
+    approval_id: Optional[str] = None
+    subject: Optional[str] = None
+    body: Optional[str] = None
+    dispatch_immediately: bool = False
+
+
+class SubmitCivicCaseOutput(BaseModel):
+    case_id: str
+    case_status: str
+    channel: str
+    outcome_status: str
+    submission_reference: Optional[str] = None
+    manual_action_reason: Optional[str] = None
+    note: str
+
+
+async def _handle_prepare_civic_document(
+    ctx: TrustedToolContext, params: PrepareCivicDocumentInput
+) -> ToolHandlerOutput:
+    civic_svc = CivicPermissionService(ctx.session, email_provider=ctx.email_provider)
+    res = await civic_svc.prepare_application_document(
+        case_id=params.case_id,
+        current_user=ctx.current_user,
+        document_title=params.document_title,
+        application_data=params.application_data,
+    )
+    doc = res["document"]
+    case = res["case"]
+    report = res["validation_report"]
+    return ToolHandlerOutput(
+        data=PrepareCivicDocumentOutput(
+            case_id=case.id,
+            case_status=case.status,
+            document_id=doc.id,
+            document_title=doc.title,
+            ready_for_submission=bool(report.get("ready_for_submission")),
+            missing_fields=[str(x) for x in (report.get("missing_fields") or [])],
+        ),
+        sources=["postgresql:civic_permission_cases", "postgresql:municipal_intimation_documents"],
+    )
+
+
+async def _handle_submit_civic_case(
+    ctx: TrustedToolContext, params: SubmitCivicCaseInput
+) -> ToolHandlerOutput:
+    from fastapi import HTTPException
+
+    if params.approval_id and ctx.approval_reference and params.approval_id != ctx.approval_reference:
+        raise HTTPException(
+            status_code=403,
+            detail="Forbidden: Model-supplied approval_id does not match trusted approval_reference.",
+        )
+    civic_svc = CivicPermissionService(ctx.session, email_provider=ctx.email_provider)
+    res = await civic_svc.submit_permission_case(
+        case_id=params.case_id,
+        current_user=ctx.current_user,
+        channel=params.channel,
+        approval_id=ctx.approval_reference,
+        subject=params.subject,
+        body=params.body,
+        dispatch_immediately=params.dispatch_immediately,
+    )
+    case = res["case"]
+    sr = res["submission_result"]
+    return ToolHandlerOutput(
+        data=SubmitCivicCaseOutput(
+            case_id=case.id,
+            case_status=case.status,
+            channel=str(sr.get("channel") or params.channel),
+            outcome_status=str(sr.get("outcome_status") or case.status),
+            submission_reference=sr.get("submission_reference"),
+            manual_action_reason=sr.get("manual_action_reason"),
+            note=str(sr.get("note") or ""),
+        ),
+        sources=["postgresql:civic_permission_cases", "postgresql:civic_authorities"],
+    )
+
+
 CIVIC_ASSIST_PG_TOOLS: List[SpecialistToolSpec] = [
     SpecialistToolSpec(
         metadata=ToolMetadata(
@@ -285,6 +381,38 @@ CIVIC_ASSIST_PG_TOOLS: List[SpecialistToolSpec] = [
         input_model=PrepareCivicChecklistInput,
         output_model=PrepareCivicChecklistOutput,
         handler=_handle_prepare_civic_checklist,
+    ),
+    SpecialistToolSpec(
+        metadata=ToolMetadata(
+            tool_name="pg_prepare_civic_application_document",
+            specialist_owner="civic_assist",
+            purpose="Prepare a grounded civic permission application draft without fabricating signatures or licence numbers.",
+            input_schema_name="PrepareCivicDocumentInput",
+            output_schema_name="PrepareCivicDocumentOutput",
+            data_sources=["postgresql:civic_permission_cases", "postgresql:municipal_intimation_documents"],
+            required_permissions=["organiser", "admin"],
+            action_kind="proposed_action",
+            requires_approval=False,
+        ),
+        input_model=PrepareCivicDocumentInput,
+        output_model=PrepareCivicDocumentOutput,
+        handler=_handle_prepare_civic_document,
+    ),
+    SpecialistToolSpec(
+        metadata=ToolMetadata(
+            tool_name="pg_submit_civic_permission_case",
+            specialist_owner="civic_assist",
+            purpose="Submit or prepare official submission for a civic permission case; requires explicit organiser approval.",
+            input_schema_name="SubmitCivicCaseInput",
+            output_schema_name="SubmitCivicCaseOutput",
+            data_sources=["postgresql:civic_permission_cases", "postgresql:civic_authorities"],
+            required_permissions=["organiser", "admin"],
+            action_kind="proposed_action",
+            requires_approval=True,
+        ),
+        input_model=SubmitCivicCaseInput,
+        output_model=SubmitCivicCaseOutput,
+        handler=_handle_submit_civic_case,
     ),
 ]
 

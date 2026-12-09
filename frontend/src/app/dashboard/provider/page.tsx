@@ -23,13 +23,14 @@ import { VenueDetailsModal } from "@/components/dashboard/VenueDetailsModal";
 import { EventDetailsModal } from "@/components/dashboard/EventDetailsModal";
 import { EventHistoryModal } from "@/components/dashboard/EventHistoryModal";
 import { ProviderAiDecisionSupport } from "@/components/dashboard/ProviderAiDecisionSupport";
+import { ProviderOperationsWorkspace } from "@/components/provider/ProviderOperationsWorkspace";
 import { useStageStore } from "@/context/StageStoreContext";
 import { api } from "@/services/api";
 import { PerformanceRequest, StageVenue, PerformanceEvent, TalentApplication } from "@/types";
 
 export default function StageProviderDashboardPage() {
   const { venues, requests, events, updateRequestStatus, currentUser, refreshTalentOpportunities } = useStageStore();
-  const [activeTab, setActiveTab] = useState<"venues" | "pitches" | "talent" | "bookings" | "history">("pitches");
+  const [activeTab, setActiveTab] = useState<"venues" | "pitches" | "talent" | "bookings" | "history" | "operations">("pitches");
   const [isAddVenueOpen, setIsAddVenueOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
@@ -501,7 +502,26 @@ export default function StageProviderDashboardPage() {
             <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#C85A32]" />
           )}
         </button>
+
+        <button
+          onClick={() => setActiveTab("operations")}
+          className={`pb-3 font-medium transition-colors relative flex items-center gap-2 shrink-0 ${
+            activeTab === "operations"
+              ? "text-[#C85A32] font-semibold"
+              : "text-[#6B665E] hover:text-[#191817]"
+          }`}
+        >
+          <span>Autonomous Operations</span>
+          {activeTab === "operations" && (
+            <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-[#C85A32]" />
+          )}
+        </button>
       </div>
+
+      {/* TAB: AUTONOMOUS OPERATIONS */}
+      {activeTab === "operations" && (
+        <ProviderOperationsWorkspace venues={venues} />
+      )}
 
       {/* TAB: OPEN TALENT OPPORTUNITIES & APPLICATIONS */}
       {activeTab === "talent" && (

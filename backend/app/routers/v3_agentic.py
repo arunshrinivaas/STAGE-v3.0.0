@@ -128,14 +128,25 @@ async def create_agentic_task_v3(
             context=payload.context,
         )
         if not payload.runAsync and task.status == "READY":
-            task = await svc.run_task_cycle(task_id=task.id, actor_id=current_user.id)
+            import uuid
+            lease_worker = f"sync:{current_user.id}:{task.id}:{uuid.uuid4().hex[:8]}"
+            claimed = await svc.repo.claim_runnable_task(
+                worker_id=lease_worker,
+                lease_seconds=60,
+                task_id=task.id,
+            )
+            if claimed is not None:
+                task = await svc.run_task_cycle(
+                    task_id=task.id,
+                    actor_id=current_user.id,
+                    worker_id=lease_worker,
+                    lease_seconds=60,
+                )
             steps = await svc.repo.list_steps(task.id)
         elif payload.runAsync and task.status == "READY":
             background_tasks.add_task(dispatch_task_background, task.id)
 
-        approvals = await svc.repo.list_approvals_for_user(
-            user_id=task.user_id, task_id=task.id
-        )
+        approvals = await svc.repo.list_approvals_for_task(task_id=task.id)
         activity = await svc.repo.list_audit_logs(task.id)
         return AgenticTaskDetailResponse(
             task=task, steps=steps, approvals=approvals, activity=activity
@@ -170,7 +181,9 @@ async def get_agentic_task_v3(
         repo = AgenticRepository(session)
         task = await _load_owned_task(repo, task_id, current_user)
         steps = await repo.list_steps(task.id)
-        approvals = await repo.list_approvals_for_user(user_id=task.user_id, task_id=task.id)
+        approvals = await repo.list_approvals_for_task(task_id=task.id)
+        if current_user.role != "admin":
+            approvals = [a for a in approvals if a.user_id == current_user.id]
         activity = await repo.list_audit_logs(task.id)
         return AgenticTaskDetailResponse(
             task=task, steps=steps, approvals=approvals, activity=activity
@@ -238,7 +251,7 @@ async def cancel_agentic_task_v3(
 async def list_agentic_approvals_v3(
     status: Optional[ApprovalStatus] = Query(None),
     task_id: Optional[str] = Query(None),
-    current_user: UserRecord = Depends(_require_agentic_operator),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> List[AgenticApprovalRecord]:
     return await AgenticRepository(session).list_approvals_for_user(
@@ -250,7 +263,7 @@ async def list_agentic_approvals_v3(
 async def decide_agentic_approval_v3(
     approval_id: str,
     payload: AgenticApprovalDecisionRequest,
-    current_user: UserRecord = Depends(_require_agentic_operator),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
     approval, task = await AgenticOrchestratorService(session).decide_approval(
@@ -399,6 +412,12 @@ class GmailOAuthCallbackRequest(BaseModel):
     state: str = Field(..., min_length=8)
 
 
+class CommsAttachmentInput(BaseModel):
+    filename: str = Field(..., min_length=1, max_length=255)
+    mime_type: Optional[str] = None
+    content_base64: str = Field(..., min_length=1)
+
+
 class CommsDraftRequest(BaseModel):
     recipientType: str = Field(..., min_length=2)
     recipientName: str = Field(..., min_length=1)
@@ -407,6 +426,7 @@ class CommsDraftRequest(BaseModel):
     bodyText: str = Field(..., min_length=1)
     taskId: Optional[str] = None
     actionCategory: str = "external_email_send"
+    attachments: List[CommsAttachmentInput] = Field(default_factory=list)
 
 
 class InboundReplyRequest(BaseModel):
@@ -485,6 +505,37 @@ class CivicAssessRequest(BaseModel):
     usesAmplifiedSound: bool = True
     title: Optional[str] = None
     authorityEmail: Optional[str] = None
+    eventType: Optional[str] = None
+    eventModel: Optional[str] = None
+    indoorOutdoor: Optional[str] = None
+    performanceCategory: Optional[str] = None
+    eventTime: Optional[str] = None
+    durationHours: Optional[float] = None
+    hasTemporaryStructures: bool = False
+    hasFoodOrFundraising: bool = False
+    submissionChannel: Optional[str] = None
+
+
+class CivicDocumentPrepareRequest(BaseModel):
+    documentTitle: Optional[str] = None
+    applicationData: Dict[str, Any] = Field(default_factory=dict)
+
+
+class CivicCaseSubmitRequest(BaseModel):
+    channel: str = "manual"
+    approvalId: Optional[str] = None
+    subject: Optional[str] = None
+    body: Optional[str] = None
+    portalFlags: Dict[str, Any] = Field(default_factory=dict)
+    dispatchImmediately: bool = False
+    idempotencyKey: Optional[str] = None
+
+
+class CivicCaseReminderRequest(BaseModel):
+    title: str
+    targetDate: str
+    targetTime: str = "09:00"
+    advanceHours: int = 24
 
 
 class CivicCaseTransitionRequest(BaseModel):
@@ -514,7 +565,29 @@ async def assess_civic_permissions_v3(
         event_date=payload.eventDate,
         uses_amplified_sound=payload.usesAmplifiedSound,
         title=payload.title,
+        event_type=payload.eventType,
+        event_model=payload.eventModel,
+        indoor_outdoor=payload.indoorOutdoor,
+        performance_category=payload.performanceCategory,
+        event_time=payload.eventTime,
+        duration_hours=payload.durationHours,
+        has_temporary_structures=payload.hasTemporaryStructures,
+        has_food_or_fundraising=payload.hasFoodOrFundraising,
     )
+
+
+@router.get("/civic-authorities")
+async def list_civic_authorities_v3(
+    jurisdiction: Optional[str] = Query(None),
+    city: Optional[str] = Query(None),
+    current_user: UserRecord = Depends(_require_agentic_operator),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> List[Dict[str, Any]]:
+    from app.repositories.civic_authorities import CivicAuthoritiesRepository
+
+    repo = CivicAuthoritiesRepository(session)
+    rows = await repo.list_authorities(jurisdiction=jurisdiction or city)
+    return [r.model_dump(mode="json") for r in rows]
 
 
 @router.post("/civic-cases", response_model=CivicPermissionCaseRecord, status_code=201)
@@ -533,6 +606,16 @@ async def create_civic_case_v3(
         event_date=payload.eventDate,
         authority_email=payload.authorityEmail,
         title=payload.title,
+        uses_amplified_sound=payload.usesAmplifiedSound,
+        event_type=payload.eventType,
+        event_model=payload.eventModel,
+        indoor_outdoor=payload.indoorOutdoor,
+        performance_category=payload.performanceCategory,
+        event_time=payload.eventTime,
+        duration_hours=payload.durationHours,
+        has_temporary_structures=payload.hasTemporaryStructures,
+        has_food_or_fundraising=payload.hasFoodOrFundraising,
+        submission_channel=payload.submissionChannel,
     )
 
 
@@ -595,6 +678,88 @@ async def prepare_civic_correspondence_v3(
     )
 
 
+@router.post("/civic-cases/{case_id}/documents")
+async def prepare_civic_document_v3(
+    case_id: str,
+    payload: CivicDocumentPrepareRequest,
+    current_user: UserRecord = Depends(_require_agentic_operator),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    svc = CivicPermissionService(session)
+    res = await svc.prepare_application_document(
+        case_id=case_id,
+        current_user=current_user,
+        document_title=payload.documentTitle,
+        application_data=payload.applicationData,
+    )
+    return {
+        "case": res["case"].model_dump(mode="json"),
+        "document": res["document"].model_dump(mode="json"),
+        "validation_report": res["validation_report"],
+    }
+
+
+@router.get("/civic-cases/{case_id}/documents")
+async def list_civic_documents_v3(
+    case_id: str,
+    current_user: UserRecord = Depends(_require_agentic_operator),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> List[Dict[str, Any]]:
+    svc = CivicPermissionService(session)
+    docs = await svc.list_case_documents(case_id=case_id, current_user=current_user)
+    return [d.model_dump(mode="json") for d in docs]
+
+
+@router.post("/civic-cases/{case_id}/submit")
+async def submit_civic_case_v3(
+    case_id: str,
+    payload: CivicCaseSubmitRequest,
+    current_user: UserRecord = Depends(_require_agentic_operator),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    svc = CivicPermissionService(session)
+    res = await svc.submit_permission_case(
+        case_id=case_id,
+        current_user=current_user,
+        channel=payload.channel,
+        approval_id=payload.approvalId,
+        subject=payload.subject,
+        body=payload.body,
+        portal_flags=payload.portalFlags,
+        dispatch_immediately=payload.dispatchImmediately,
+        idempotency_key=payload.idempotencyKey,
+    )
+    return {
+        "case": res["case"].model_dump(mode="json"),
+        "submission_result": res["submission_result"],
+    }
+
+
+@router.post("/civic-cases/{case_id}/reminders")
+async def schedule_civic_reminder_v3(
+    case_id: str,
+    payload: CivicCaseReminderRequest,
+    current_user: UserRecord = Depends(_require_agentic_operator),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    svc = CivicPermissionService(session)
+    res = await svc.schedule_case_followup_reminder(
+        case_id=case_id,
+        current_user=current_user,
+        title=payload.title,
+        target_date=payload.targetDate,
+        target_time=payload.targetTime,
+        advance_hours=payload.advanceHours,
+    )
+    return {
+        "case": res["case"].model_dump(mode="json"),
+        "reminder_id": res["reminder_id"],
+        "timezone": res["timezone"],
+        "utc_iso": res["utc_iso"],
+        "local_iso": res["local_iso"],
+    }
+
+
 @router.delete("/comms/accounts/{account_id}", response_model=CommunicationAccountPublicRecord)
 async def revoke_comms_account_v3(
     account_id: str,
@@ -620,7 +785,26 @@ async def prepare_comms_draft_v3(
         subject=payload.subject,
         body_text=payload.bodyText,
         task_id=payload.taskId,
+        attachments=[a.model_dump() for a in payload.attachments],
         action_category=payload.actionCategory,
+    )
+
+
+@router.delete(
+    "/comms/messages/{message_id}/attachments/{attachment_id}",
+    response_model=CommunicationMessageRecord,
+)
+async def remove_comms_attachment_v3(
+    message_id: str,
+    attachment_id: str,
+    current_user: UserRecord = Depends(_require_agentic_operator),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> CommunicationMessageRecord:
+    svc = AutonomousCommsService(session)
+    return await svc.remove_attachment(
+        message_id=message_id,
+        attachment_id=attachment_id,
+        current_user=current_user,
     )
 
 
@@ -650,3 +834,89 @@ async def process_inbound_reply_v3(
         provider_message_id=payload.providerMessageId,
         current_user=current_user,
     )
+
+
+class DelegationCreateRequest(BaseModel):
+    target_user_id: str = Field(..., min_length=1, max_length=80)
+    specialist_agent: str = Field(..., min_length=1, max_length=64)
+    permitted_actions: List[str] = Field(..., min_length=1)
+    expires_in_minutes: int = Field(default=60, ge=1, le=43200)
+    resource_type: Optional[str] = Field(default=None, max_length=64)
+    resource_id: Optional[str] = Field(default=None, max_length=120)
+    objective_scope: Optional[str] = Field(default=None, max_length=255)
+
+
+class DelegationActionRequest(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@router.post("/delegations", status_code=201)
+async def request_delegation_v3(
+    payload: DelegationCreateRequest,
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    from app.services.pg_delegation_service import DelegationService
+
+    dlg = await DelegationService(session).request_delegation(
+        requesting_user=current_user,
+        target_user_id=payload.target_user_id,
+        specialist_agent=payload.specialist_agent,
+        permitted_actions=payload.permitted_actions,
+        expires_in_minutes=payload.expires_in_minutes,
+        resource_type=payload.resource_type,
+        resource_id=payload.resource_id,
+        objective_scope=payload.objective_scope,
+    )
+    await session.commit()
+    return dlg.model_dump(mode="json")
+
+
+@router.get("/delegations")
+async def list_delegations_v3(
+    status: Optional[str] = Query(None),
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> List[Dict[str, Any]]:
+    from app.repositories.delegations import PrincipalDelegationRepository
+
+    rows = await PrincipalDelegationRepository(session).list_delegations_for_user(
+        current_user.id, status=status
+    )
+    return [r.model_dump(mode="json") for r in rows]
+
+
+@router.post("/delegations/{delegation_id}/approve")
+async def approve_delegation_v3(
+    delegation_id: str,
+    payload: Optional[DelegationActionRequest] = None,
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    from app.services.pg_delegation_service import DelegationService
+
+    dlg = await DelegationService(session).grant_delegation(
+        delegation_id=delegation_id,
+        granting_user=current_user,
+        consent_note=payload.note if payload else None,
+    )
+    await session.commit()
+    return dlg.model_dump(mode="json")
+
+
+@router.post("/delegations/{delegation_id}/revoke")
+async def revoke_delegation_v3(
+    delegation_id: str,
+    payload: Optional[DelegationActionRequest] = None,
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    from app.services.pg_delegation_service import DelegationService
+
+    dlg = await DelegationService(session).revoke_delegation(
+        delegation_id=delegation_id,
+        actor_user=current_user,
+        reason=payload.note if payload else None,
+    )
+    await session.commit()
+    return dlg.model_dump(mode="json")

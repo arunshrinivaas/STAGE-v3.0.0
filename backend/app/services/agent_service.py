@@ -8,7 +8,7 @@ import asyncio
 import random
 import logging
 from contextlib import aclosing
-from typing import List, Dict, Any, Optional, Tuple
+from typing import Callable, List, Dict, Any, Optional, Tuple
 
 from google.adk import Runner, Event
 from google.adk.sessions import InMemorySessionService, Session
@@ -16,7 +16,10 @@ from google.adk.tools.mcp_tool.mcp_toolset import McpToolset
 from google.genai import types
 
 from app.config import settings
+from app.postgres import get_session_factory
+from app.repositories.users import UserRecord, UserRepository
 from app.agents.orchestrator import create_stage_orchestrator
+from app.agents.pg_tools_base import TrustedToolContext
 from app.agents.stage_match.agent import build_venue_mcp_toolset
 from app.schemas.ai import AgentExecutionEvent, AiCommandResponse, PerformanceMetrics
 
@@ -455,6 +458,9 @@ class StageAgentService:
         message: str,
         session_id: Optional[str] = None,
         force_mock: bool = False,
+        current_user: Optional[UserRecord] = None,
+        ctx_provider: Optional[Callable[[], TrustedToolContext]] = None,
+        is_authenticated: bool = False,
     ):
         """Yield progressive Server-Sent Events (SSE) representing agent execution steps and text chunks."""
         # Step 1: Immediate acknowledgement
@@ -475,6 +481,9 @@ class StageAgentService:
             message=message,
             session_id=session_id,
             force_mock=force_mock,
+            current_user=current_user,
+            ctx_provider=ctx_provider,
+            is_authenticated=is_authenticated,
         )
 
         # Step 3: Stream agent activity and tool events
@@ -589,19 +598,80 @@ class StageAgentService:
             app_name="stage_platform", user_id=user_id, session_id=target_id
         )
 
+    async def _build_live_ctx_provider(
+        self,
+        *,
+        user_id: str,
+        current_user: Optional[UserRecord] = None,
+        ctx_provider: Optional[Callable[[], TrustedToolContext]] = None,
+        is_authenticated: bool = False,
+    ) -> Tuple[Callable[[], TrustedToolContext], Optional[Any]]:
+        """Build a fail-closed, principal-bound TrustedToolContext provider for live ADK execution."""
+        if ctx_provider is not None:
+            def _validated_ctx_provider() -> TrustedToolContext:
+                ctx = ctx_provider()
+                if ctx.current_user is None or not getattr(ctx.current_user, "is_active", True):
+                    raise PermissionError("Forbidden: Authenticated active user context is required.")
+                if user_id and ctx.current_user.id != user_id:
+                    raise PermissionError(
+                        f"Forbidden: Context user '{ctx.current_user.id}' cannot execute as '{user_id}'."
+                    )
+                if ctx.executing_user_id and ctx.executing_user_id != ctx.current_user.id:
+                    raise PermissionError("Forbidden: executing_user_id must match current_user.id.")
+                return ctx
+            return _validated_ctx_provider, None
+
+        factory = get_session_factory()
+        if factory is not None and (current_user is not None or is_authenticated):
+            pg_session = factory()
+            resolved_user = current_user
+            if resolved_user is None and is_authenticated:
+                resolved_user = await UserRepository(pg_session).get_by_id(user_id)
+            if resolved_user is not None and getattr(resolved_user, "is_active", True):
+                def _pg_ctx_provider() -> TrustedToolContext:
+                    return TrustedToolContext(
+                        session=pg_session,
+                        current_user=resolved_user,
+                        requesting_user_id=resolved_user.id,
+                        executing_user_id=resolved_user.id,
+                        delegation_id=None,
+                        approval_reference=None,
+                        authorization_scope=(),
+                        planning_only=False,
+                    )
+                return _pg_ctx_provider, pg_session
+            await pg_session.close()
+
+        def _fail_closed_ctx_provider() -> TrustedToolContext:
+            raise PermissionError(
+                "Authentication required: no verified PostgreSQL principal context is available for specialist tool execution."
+            )
+
+        return _fail_closed_ctx_provider, None
+
     async def execute_command(
         self,
         user_id: str,
         message: str,
         session_id: Optional[str] = None,
         force_mock: bool = False,
+        current_user: Optional[UserRecord] = None,
+        ctx_provider: Optional[Callable[[], TrustedToolContext]] = None,
+        is_authenticated: bool = False,
     ) -> AiCommandResponse:
         """Execute a natural language command through the ADK multi-agent system."""
         session = await self.get_or_create_session(user_id=user_id, session_id=session_id)
         has_api_key = bool(settings.gemini_api_key) and not force_mock
 
         if has_api_key:
-            return await self._execute_live_adk(user_id=user_id, session=session, message=message)
+            return await self._execute_live_adk(
+                user_id=user_id,
+                session=session,
+                message=message,
+                current_user=current_user,
+                ctx_provider=ctx_provider,
+                is_authenticated=is_authenticated,
+            )
         else:
             return await self._execute_deterministic_adk(user_id=user_id, session=session, message=message)
 
@@ -676,9 +746,30 @@ class StageAgentService:
         )
 
     async def _execute_live_adk(
-        self, user_id: str, session: Session, message: str
+        self,
+        user_id: str,
+        session: Session,
+        message: str,
+        current_user: Optional[UserRecord] = None,
+        ctx_provider: Optional[Callable[[], TrustedToolContext]] = None,
+        is_authenticated: bool = False,
     ) -> AiCommandResponse:
         """Execute live through Google ADK Runner with streaming Event capture, controlled retries, and fallback."""
+        req_ctx_provider, req_pg_session = await self._build_live_ctx_provider(
+            user_id=user_id,
+            current_user=current_user,
+            ctx_provider=ctx_provider,
+            is_authenticated=is_authenticated,
+        )
+        req_orchestrator = create_stage_orchestrator(
+            mcp_toolset=self.mcp_toolset,
+            ctx_provider=req_ctx_provider,
+        )
+        req_runner = Runner(
+            agent=req_orchestrator,
+            session_service=self.session_service,
+            app_name="stage_platform",
+        )
         telemetry_events: List[AgentExecutionEvent] = []
         user_content = types.Content(
             role="user",
@@ -770,7 +861,7 @@ class StageAgentService:
             try:
                 async with asyncio.timeout(attempt_timeout) as timeout_ctx:
                     async with aclosing(
-                        self.runner.run_async(
+                        req_runner.run_async(
                             user_id=user_id,
                             session_id=attempt_session.id,
                             new_message=user_content,
@@ -1183,6 +1274,12 @@ class StageAgentService:
                 except Exception:
                     pass
 
+        if req_pg_session is not None:
+            try:
+                await req_pg_session.close()
+            except Exception:
+                pass
+
         if execution_succeeded:
             return AiCommandResponse(
                 session_id=canonical_session.id,
@@ -1245,6 +1342,10 @@ class StageAgentService:
         is_civic_assist = is_compound or any(k in msg_lower for k in ["permission", "permit", "park", "amphitheatre", "checklist", "letter", "curfew", "noise"])
         is_impact_flow = any(k in msg_lower for k in ["contribution", "campaign", "impact", "ledger", "allocate", "allocation", "pledge", "fundraising", "education"])
         is_local_operator = any(k in msg_lower for k in ["local", "device", "workspace", "rider", "setlist", "local file", "stage_workspace", "my file"])
+
+        is_communications = any(k in msg_lower for k in ["email", "gmail", "outreach", "draft message", "send message", "follow-up", "followup"])
+        is_provider_ops = any(k in msg_lower for k in ["venue availability", "booking request", "infrastructure checklist", "venue compliance", "staff task", "venue settlement", "provider ops"])
+        is_performer_ops = any(k in msg_lower for k in ["performer profile", "open talent", "performer opportunity", "submit application", "performer earnings", "performer ops"])
 
         t_intent_end = time.perf_counter()
         intent_ms = (t_intent_end - t_intent_start) * 1000.0
@@ -1746,6 +1847,57 @@ class StageAgentService:
                 )
 
             response_sections.append(local_body)
+
+        # Route E: Communications Specialist (approval-gated draft preparation only)
+        if is_communications:
+            selected_agents.append("communications")
+            events_captured.append(
+                AgentExecutionEvent(
+                    agent_name="stage_orchestrator",
+                    event_type="specialist_handoff",
+                    message="Delegating to Communications specialist for contact discovery and approval-gated draft preparation.",
+                    timestamp=time.time(),
+                )
+            )
+            response_sections.append(
+                "### Communications Draft Guidance (via Communications)\n\n"
+                "- **Policy Gate:** Outbound emails and civic enquiries are prepared as `AWAITING_APPROVAL` drafts bound to a SHA-256 `content_hash`.\n"
+                "- **Safety:** No email is dispatched without explicit human approval in `/dashboard/command` and a connected Gmail OAuth account."
+            )
+
+        # Route F: Stage Provider Ops Specialist
+        if is_provider_ops:
+            selected_agents.append("stage_provider_ops")
+            events_captured.append(
+                AgentExecutionEvent(
+                    agent_name="stage_orchestrator",
+                    event_type="specialist_handoff",
+                    message="Delegating to Stage Provider Ops for venue availability, compliance, and booking workflow checks.",
+                    timestamp=time.time(),
+                )
+            )
+            response_sections.append(
+                "### Venue Provider Operations (via Stage Provider Ops)\n\n"
+                "- **Capabilities:** Venue availability conflict checks, booking proposals, availability slot blocks (approval-gated), infrastructure checklists, compliance tracking, staff tasks, and settlement summaries.\n"
+                "- **Access:** Manage directly in `/dashboard/provider` or via persistent tasks in `/dashboard/command`."
+            )
+
+        # Route G: Performer Ops Specialist
+        if is_performer_ops:
+            selected_agents.append("performer_ops")
+            events_captured.append(
+                AgentExecutionEvent(
+                    agent_name="stage_orchestrator",
+                    event_type="specialist_handoff",
+                    message="Delegating to Performer Ops for opportunity discovery, application prep, and earnings visibility.",
+                    timestamp=time.time(),
+                )
+            )
+            response_sections.append(
+                "### Performer Operations (via Performer Ops)\n\n"
+                "- **Capabilities:** Career profile & portfolio management, deterministic Model 2 opportunity matching, application draft preparation, approval-gated submission, commitment scheduling, and earnings summaries.\n"
+                "- **Access:** Manage directly in `/dashboard/performer` or via persistent tasks in `/dashboard/command`."
+            )
 
         # Default fallback if no specialist matched
         if not response_sections:

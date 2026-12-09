@@ -1,5 +1,7 @@
 # STAGE v3.0.0 — Autonomous Platform Architecture & Product Evolution Master Blueprint
 
+> **Historical / Superseded Notice:** This Milestone 1 planning blueprint predates Tasks 12–27.7 and is preserved for historical context. For the current authoritative architecture and implementation status, see [STAGE_V3_MASTER_ARCHITECTURE.md](STAGE_V3_MASTER_ARCHITECTURE.md), [STAGE_V3_AGENT_ARCHITECTURE.md](STAGE_V3_AGENT_ARCHITECTURE.md), and [STAGE_V3_IMPLEMENTATION_STATUS.md](STAGE_V3_IMPLEMENTATION_STATUS.md).
+
 **Workspace:** `/Users/arun/Documents/STAGE/STAGE v3.0.0`  
 **Baseline Commit:** `3a20f100ca7db64dd3edca47cf00819b50e14d25` (`3a20f10`)  
 **Foundation Completed (Tasks 1–10D):** PostgreSQL 16.15 + `pgvector 0.8.6` (`0001_enable_pgvector`, `0002_core_schema`, `0003_identity_sessions`), `BaseAsyncRepository`, `UserRepository`, `UserSessionRepository`, `PostgresAuthService`, `/api/v3/auth/*`.  

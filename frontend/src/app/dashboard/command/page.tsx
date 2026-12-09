@@ -74,24 +74,122 @@ export default function AiCommandCentrePage() {
   const [scheduling, setScheduling] = useState<SchedulingWorkspaceResponse | null>(null);
   const [comms, setComms] = useState<CommsWorkspaceResponse | null>(null);
   const [civicCases, setCivicCases] = useState<CivicPermissionCase[]>([]);
+  const [delegations, setDelegations] = useState<Array<{
+    id: string;
+    granting_user_id: string;
+    requesting_user_id: string;
+    target_user_id: string;
+    allowed_tools: string[];
+    status: string;
+    expires_at?: string;
+  }>>([]);
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [activeTab, setActiveTab] = useState<"workspace" | "schedules" | "comms" | "civic" | "approvals" | "policies">("workspace");
+  const [activeTab, setActiveTab] = useState<"workspace" | "schedules" | "comms" | "civic" | "approvals" | "policies" | "delegations">("workspace");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [needsV3Auth, setNeedsV3Auth] = useState(false);
   const [v3Email, setV3Email] = useState("");
   const [v3Password, setV3Password] = useState("");
+  const [draftRecipientType, setDraftRecipientType] = useState("venue");
+  const [draftRecipientName, setDraftRecipientName] = useState("");
+  const [draftRecipientEmail, setDraftRecipientEmail] = useState("");
+  const [draftSubject, setDraftSubject] = useState("");
+  const [draftBody, setDraftBody] = useState("");
+  const [draftAttachments, setDraftAttachments] = useState<
+    Array<{ filename: string; mime_type: string; size_bytes: number; content_base64: string }>
+  >([]);
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [draftSaving, setDraftSaving] = useState(false);
+
+  const formatBytes = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const handleDraftFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setDraftError(null);
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (files.length === 0) return;
+    try {
+      const next = [...draftAttachments];
+      for (const file of files) {
+        if (file.size === 0) {
+          throw new Error(`Attachment '${file.name}' is empty.`);
+        }
+        if (file.size > 10 * 1024 * 1024) {
+          throw new Error(`Attachment '${file.name}' exceeds the 10 MB per-file limit.`);
+        }
+        const b64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const res = String(reader.result || "");
+            const idx = res.indexOf(",");
+            resolve(idx >= 0 ? res.slice(idx + 1) : res);
+          };
+          reader.onerror = () => reject(new Error(`Failed to read '${file.name}'.`));
+          reader.readAsDataURL(file);
+        });
+        next.push({
+          filename: file.name,
+          mime_type: file.type || "application/octet-stream",
+          size_bytes: file.size,
+          content_base64: b64,
+        });
+      }
+      const totalBytes = next.reduce((acc, item) => acc + item.size_bytes, 0);
+      if (totalBytes > 20 * 1024 * 1024) {
+        throw new Error("Total attachment size exceeds the 20 MB per-message limit.");
+      }
+      setDraftAttachments(next);
+    } catch (err: unknown) {
+      setDraftError(err instanceof Error ? err.message : "Invalid attachment selected.");
+    }
+  };
+
+  const handleCreateCommsDraft = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDraftError(null);
+    setDraftSaving(true);
+    try {
+      await api.createAgenticCommsDraft({
+        recipientType: draftRecipientType,
+        recipientName: draftRecipientName.trim(),
+        recipientEmail: draftRecipientEmail.trim() || undefined,
+        subject: draftSubject.trim(),
+        bodyText: draftBody.trim(),
+        taskId: selectedTaskId || undefined,
+        attachments: draftAttachments.map((a) => ({
+          filename: a.filename,
+          mime_type: a.mime_type !== "application/octet-stream" ? a.mime_type : undefined,
+          content_base64: a.content_base64,
+        })),
+      });
+      setDraftRecipientName("");
+      setDraftRecipientEmail("");
+      setDraftSubject("");
+      setDraftBody("");
+      setDraftAttachments([]);
+      await loadWorkspaceData();
+    } catch (err: unknown) {
+      setDraftError(err instanceof Error ? err.message : "Failed to prepare correspondence draft.");
+    } finally {
+      setDraftSaving(false);
+    }
+  };
 
   const loadWorkspaceData = useCallback(async () => {
     try {
-      const [taskList, approvalList, policyList, schedRes, commsRes, civicRes] = await Promise.all([
+      const [taskList, approvalList, policyList, schedRes, commsRes, civicRes, delegationRes] = await Promise.all([
         api.listAgenticTasks(statusFilter === "ALL" ? undefined : statusFilter),
         api.listAgenticApprovals("PENDING"),
         api.listAgenticPolicies(),
         api.listAgenticSchedules(),
         api.listAgenticComms(),
         api.listCivicCases(),
+        api.listAgenticDelegations().catch(() => []),
       ]);
       setTasks(taskList);
       setApprovals(approvalList);
@@ -99,6 +197,7 @@ export default function AiCommandCentrePage() {
       setScheduling(schedRes);
       setComms(commsRes);
       setCivicCases(civicRes);
+      setDelegations(delegationRes);
       setNeedsV3Auth(false);
       setError(null);
       if (selectedTaskId) {
@@ -163,6 +262,8 @@ export default function AiCommandCentrePage() {
     try {
       const res = await api.v3Login({ email: v3Email.trim(), password: v3Password });
       localStorage.setItem("stage_v3_auth_token", res.token);
+      localStorage.setItem("stage_auth_token", res.token);
+      localStorage.setItem("stage_current_user", JSON.stringify(res.user));
       setNeedsV3Auth(false);
       setV3Password("");
       await loadWorkspaceData();
@@ -232,7 +333,7 @@ export default function AiCommandCentrePage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          {(["workspace", "schedules", "comms", "civic", "approvals", "policies"] as const).map((tab) => (
+          {(["workspace", "schedules", "comms", "civic", "approvals", "policies", "delegations"] as const).map((tab) => (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
@@ -248,6 +349,7 @@ export default function AiCommandCentrePage() {
               {tab === "civic" && `Civic Permissions (${civicCases.length})`}
               {tab === "approvals" && `Approval Centre (${approvals.length})`}
               {tab === "policies" && `Autonomy Policies (${policies.length})`}
+              {tab === "delegations" && `Delegations (${delegations.length})`}
             </button>
           ))}
         </div>
@@ -372,6 +474,27 @@ export default function AiCommandCentrePage() {
                   <p className="text-xs text-neutral-600">
                     <strong>Consequence:</strong> {app.consequence}
                   </p>
+                  {Array.isArray(app.proposed_payload?.attachments) &&
+                    app.proposed_payload.attachments.length > 0 && (
+                      <div className="p-2.5 rounded bg-white border border-black/10 space-y-1">
+                        <div className="text-[11px] font-semibold text-[#191817]">
+                          Included Attachments ({app.proposed_payload.attachments.length}):
+                        </div>
+                        <ul className="space-y-0.5 text-[11px] text-neutral-700">
+                          {app.proposed_payload.attachments.map(
+                            (
+                              att: { filename?: string; mime_type?: string; size_bytes?: number },
+                              idx: number
+                            ) => (
+                              <li key={idx}>
+                                {att.filename || "attachment"} · {att.mime_type || "unknown"} ·{" "}
+                                {formatBytes(Number(att.size_bytes || 0))}
+                              </li>
+                            )
+                          )}
+                        </ul>
+                      </div>
+                    )}
                   <div className="flex gap-2 pt-1">
                     <button
                       onClick={() => handleApprovalDecision(app.id, true)}
@@ -420,6 +543,70 @@ export default function AiCommandCentrePage() {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {activeTab === "delegations" && (
+        <div className="bg-white border border-black/10 rounded-xl p-5 space-y-3">
+          <h2 className="text-base font-semibold text-[#191817]">Cross-Principal Delegations</h2>
+          {delegations.length === 0 ? (
+            <p className="text-xs text-neutral-500">No active or pending principal delegations.</p>
+          ) : (
+            <div className="divide-y divide-black/10">
+              {delegations.map((del) => (
+                <div key={del.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-[#191817]">
+                      {del.requesting_user_id} → {del.target_user_id} ({del.status})
+                    </div>
+                    <div className="text-[11px] text-neutral-500">
+                      Tools: {(del.allowed_tools || []).join(", ") || "None"}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {del.status === "PENDING" && (
+                      <button
+                        disabled={actionBusy === del.id}
+                        onClick={async () => {
+                          setActionBusy(del.id);
+                          try {
+                            await api.approveAgenticDelegation(del.id);
+                            await loadWorkspaceData();
+                          } catch (err: any) {
+                            setError(err?.message || "Failed to approve delegation.");
+                          } finally {
+                            setActionBusy(null);
+                          }
+                        }}
+                        className="px-3 py-1 rounded-md text-xs font-medium bg-[#2D6638] text-white disabled:opacity-50"
+                      >
+                        Approve
+                      </button>
+                    )}
+                    {del.status !== "REVOKED" && (
+                      <button
+                        disabled={actionBusy === del.id}
+                        onClick={async () => {
+                          setActionBusy(del.id);
+                          try {
+                            await api.revokeAgenticDelegation(del.id);
+                            await loadWorkspaceData();
+                          } catch (err: any) {
+                            setError(err?.message || "Failed to revoke delegation.");
+                          } finally {
+                            setActionBusy(null);
+                          }
+                        }}
+                        className="px-3 py-1 rounded-md text-xs font-medium border border-red-300 text-red-700 disabled:opacity-50"
+                      >
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -825,6 +1012,106 @@ export default function AiCommandCentrePage() {
 
           <div className="bg-white border border-black/10 rounded-xl p-5 space-y-3">
             <h3 className="text-sm font-semibold text-[#191817]">
+              Compose Correspondence Draft (with Secure MIME Attachments)
+            </h3>
+            {draftError && (
+              <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                {draftError}
+              </div>
+            )}
+            <form onSubmit={handleCreateCommsDraft} className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                <select
+                  value={draftRecipientType}
+                  onChange={(e) => setDraftRecipientType(e.target.value)}
+                  className="px-3 py-2 rounded-lg border border-black/15 text-xs bg-white"
+                >
+                  <option value="venue">Venue</option>
+                  <option value="performer">Performer</option>
+                  <option value="cause">Cause</option>
+                  <option value="civic_authority">Civic Authority</option>
+                </select>
+                <input
+                  type="text"
+                  required
+                  value={draftRecipientName}
+                  onChange={(e) => setDraftRecipientName(e.target.value)}
+                  placeholder="Recipient name"
+                  className="px-3 py-2 rounded-lg border border-black/15 text-xs"
+                />
+                <input
+                  type="email"
+                  required
+                  value={draftRecipientEmail}
+                  onChange={(e) => setDraftRecipientEmail(e.target.value)}
+                  placeholder="Recipient email"
+                  className="px-3 py-2 rounded-lg border border-black/15 text-xs"
+                />
+              </div>
+              <input
+                type="text"
+                required
+                value={draftSubject}
+                onChange={(e) => setDraftSubject(e.target.value)}
+                placeholder="Email subject"
+                className="w-full px-3 py-2 rounded-lg border border-black/15 text-xs"
+              />
+              <textarea
+                rows={3}
+                required
+                value={draftBody}
+                onChange={(e) => setDraftBody(e.target.value)}
+                placeholder="Email message body"
+                className="w-full px-3 py-2 rounded-lg border border-black/15 text-xs"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-neutral-700 cursor-pointer">
+                  <span className="px-2.5 py-1 rounded border border-black/15 bg-[#FAF8F4] hover:bg-neutral-100">
+                    Add Attachments (PDF, Image, Text, Office)
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    onChange={handleDraftFilesSelected}
+                    className="hidden"
+                  />
+                </label>
+                <button
+                  type="submit"
+                  disabled={draftSaving}
+                  className="px-3 py-1.5 rounded-lg bg-[#191817] text-white text-xs disabled:opacity-50"
+                >
+                  {draftSaving ? "Validating & Saving..." : "Save Draft for Approval"}
+                </button>
+              </div>
+              {draftAttachments.length > 0 && (
+                <div className="space-y-1 pt-1">
+                  {draftAttachments.map((att, idx) => (
+                    <div
+                      key={`${att.filename}-${idx}`}
+                      className="flex items-center justify-between px-2.5 py-1.5 rounded bg-[#FAF8F4] border border-black/10 text-[11px]"
+                    >
+                      <span>
+                        <strong>{att.filename}</strong> · {att.mime_type} · {formatBytes(att.size_bytes)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDraftAttachments((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        className="text-red-700 hover:underline"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </form>
+          </div>
+
+          <div className="bg-white border border-black/10 rounded-xl p-5 space-y-3">
+            <h3 className="text-sm font-semibold text-[#191817]">
               Correspondence Drafts, Sent Messages & Incoming Replies
             </h3>
             {!comms || comms.messages.length === 0 ? (
@@ -859,6 +1146,35 @@ export default function AiCommandCentrePage() {
                       To/From: {m.recipient_name || ""} ({m.recipient_email || "missing email"})
                       {m.provider_message_id && ` · Provider ID: ${m.provider_message_id}`}
                     </div>
+                    {Array.isArray(m.attachments_json) && m.attachments_json.length > 0 && (
+                      <div className="pt-1 space-y-1">
+                        {m.attachments_json.map((att, idx) => (
+                          <div
+                            key={`${att.attachment_id || att.filename}-${idx}`}
+                            className="flex items-center justify-between px-2 py-1 rounded bg-white border border-black/10 text-[11px] text-neutral-700"
+                          >
+                            <span>
+                              {att.filename} · {att.mime_type} · {formatBytes(Number(att.size_bytes || 0))}
+                            </span>
+                            {(m.status === "DRAFTED" ||
+                              m.status === "AWAITING_APPROVAL" ||
+                              m.status === "APPROVED") &&
+                              att.attachment_id && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await api.removeAgenticCommsAttachment(m.id, att.attachment_id);
+                                    await loadWorkspaceData();
+                                  }}
+                                  className="text-red-700 hover:underline"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {m.response_summary && (
                       <div className="text-[11px] text-[#2D6638]">
                         Reply Summary ({m.classification}): {m.response_summary}

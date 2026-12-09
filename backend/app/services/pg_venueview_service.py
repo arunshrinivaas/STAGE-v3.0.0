@@ -57,7 +57,7 @@ class VenueViewService:
         if venue is None:
             raise HTTPException(status_code=404, detail="Venue not found.")
         if current_user.role != "admin":
-            if current_user.role != "provider" or (venue.provider_id and venue.provider_id != current_user.id):
+            if current_user.role != "provider" or not venue.provider_id or venue.provider_id != current_user.id:
                 raise HTTPException(status_code=403, detail="Forbidden: You do not own this venue.")
         return venue
 
@@ -526,7 +526,7 @@ class VenueViewService:
         ev = await self.events_repo.get_by_id(event_id)
         if ev is None:
             raise HTTPException(status_code=404, detail="Event not found.")
-        if current_user.role != "admin" and ev.organiser_id and ev.organiser_id != current_user.id:
+        if current_user.role != "admin" and (not ev.organiser_id or ev.organiser_id != current_user.id):
             raise HTTPException(status_code=403, detail="Forbidden: You do not own this event.")
 
         layout = await self.repo.get_layout_version(layout_id)
@@ -620,10 +620,27 @@ class VenueViewService:
 
         return await self.get_event_inventory_summary(event_id)
 
-    async def get_event_inventory_summary(self, event_id: str) -> Dict[str, Any]:
+    async def get_event_inventory_summary(
+        self,
+        event_id: str,
+        *,
+        current_user: Optional[UserRecord] = None,
+    ) -> Dict[str, Any]:
         ev = await self.events_repo.get_by_id(event_id)
         if ev is None:
             raise HTTPException(status_code=404, detail="Event not found.")
+        if current_user is not None:
+            is_admin = current_user.role == "admin"
+            is_organiser = bool(getattr(ev, "organiser_id", None)) and ev.organiser_id == current_user.id
+            ev_status = str(getattr(ev, "status", "") or "").lower()
+            is_ev_public = ev_status in ("published", "approved", "upcoming", "active")
+            if not is_ev_public and not is_admin and not is_organiser:
+                raise HTTPException(status_code=404, detail="Event not found.")
+            if getattr(ev, "venue_id", None) and not is_admin and not is_organiser:
+                venue = await self.venues_repo.get_by_id(ev.venue_id)
+                if venue is None or not venue.is_published or venue.status != "published":
+                    if not (venue and venue.provider_id and venue.provider_id == current_user.id):
+                        raise HTTPException(status_code=404, detail="Event not found.")
         inv_sections = await self.repo.list_event_inventory_sections(event_id)
         inv_seats = await self.repo.list_event_seat_inventory(event_id)
         return {

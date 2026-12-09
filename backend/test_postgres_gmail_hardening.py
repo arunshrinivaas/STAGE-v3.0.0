@@ -198,7 +198,7 @@ async def test_gmail_provider_mock_transport_http_flows():
     assert sent["id"] == "gm-send-1"
     assert sent["threadId"] == "gt-send-1"
 
-    # 6. Attachment rejection before HTTP request
+    # 6. Attachment without binary content rejects cleanly (no silent drop)
     pre_calls = len(calls)
     with pytest.raises(GmailProviderError) as exc_att:
         await provider.send_email(
@@ -208,7 +208,7 @@ async def test_gmail_provider_mock_transport_http_flows():
             body_text="See attached",
             attachments=[{"name": "pass.pdf", "source_ref": "pass.pdf", "size_bytes": 100}],
         )
-    assert exc_att.value.error_code == "attachments_unsupported"
+    assert exc_att.value.error_code == "invalid_attachment_content"
     assert len(calls) == pre_calls
 
     # 7. HTTP 403 does not retry
@@ -412,7 +412,7 @@ async def test_postgres_dispatch_hardening_401_timeout_concurrency_and_reconnect
                 await comms.dispatch_message(message_id=tamper_msg.id, current_user=user)
             assert exc_tamper.value.status_code == 409
 
-            # 4. Attachment rejection in dispatch_message
+            # 4. Valid MIME attachment dispatch_message succeeds after approval (Task 26.3)
             att_msg = await comms.prepare_draft(
                 current_user=user,
                 recipient_type="performer",
@@ -420,7 +420,7 @@ async def test_postgres_dispatch_hardening_401_timeout_concurrency_and_reconnect
                 recipient_email="aarav@example.com",
                 subject="Attachment Subject",
                 body_text="Body with attachment",
-                attachments=[{"name": "pass.pdf", "source_ref": "pass.pdf", "size_bytes": 512}],
+                attachments=[{"name": "pass.pdf", "mime_type": "application/pdf", "content_bytes": b"%PDF-1.4\n%%EOF\n"}],
                 task_id=task.id,
                 step_id=step.id,
             )
@@ -432,8 +432,7 @@ async def test_postgres_dispatch_hardening_401_timeout_concurrency_and_reconnect
                 decision_note="OK",
             )
             att_res = await comms.dispatch_message(message_id=att_msg.id, current_user=user)
-            assert att_res.status == "FAILED"
-            assert "attachments are not supported" in (att_res.last_error or "").lower()
+            assert att_res.status == "SENT"
 
             # 5. HTTP 401 -> refreshes token once -> succeeds with 1 sent email
             msg_401 = await comms.prepare_draft(
@@ -456,9 +455,9 @@ async def test_postgres_dispatch_hardening_401_timeout_concurrency_and_reconnect
             state_flags["force_401_once"] = True
             sent_401 = await comms.dispatch_message(message_id=msg_401.id, current_user=user)
             assert sent_401.status == "SENT"
-            assert sent_401.provider_message_id == "gm-1"
+            assert sent_401.provider_message_id == "gm-2"
             assert state_flags["refresh_count"] == 1
-            assert state_flags["sent_count"] == 1
+            assert state_flags["sent_count"] == 2
 
             # 6. Timeout after acceptance -> reconciled via rfc822msgid to SENT
             msg_rec = await comms.prepare_draft(

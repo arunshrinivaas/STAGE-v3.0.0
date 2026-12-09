@@ -115,10 +115,14 @@ class JourneyCoordinator:
         if self._custom_dispatcher is not None:
             return await self._custom_dispatcher(user_id, target_app, operation_type, payload)
 
-        # Maps URL preparation via paired UCG device when online (never fabricates routes)
+        # Maps URL preparation via explicitly identified paired UCG device when online (never fabricates routes)
+        explicit_device_id = str(payload.get("device_id") or "").strip() or None
         if target_app == "maps":
-            active_dev = ucg_gateway.get_first_active_device_for_user(user_id)
-            if active_dev is not None:
+            if explicit_device_id:
+                active_dev = ucg_gateway.resolve_explicit_device_for_user(
+                    user_id=user_id,
+                    device_id=explicit_device_id,
+                )
                 res = await ucg_gateway.dispatch(
                     device_id=active_dev.device_id,
                     method="maps.prepare_route",
@@ -169,9 +173,12 @@ class JourneyCoordinator:
                 raise RuntimeError(sent_msg.last_error or "Gmail dispatch failed.")
             raise RuntimeError(sent_msg.last_error or f"Gmail dispatch ended with status '{sent_msg.status}'.")
 
-        # Local macOS apps (calendar, reminders, notes) via UCG WebSocket if device is online
-        active_dev = ucg_gateway.get_first_active_device_for_user(user_id)
-        if active_dev is not None:
+        # Local macOS apps (calendar, reminders, notes) via explicitly identified UCG WebSocket device
+        if explicit_device_id:
+            active_dev = ucg_gateway.resolve_explicit_device_for_user(
+                user_id=user_id,
+                device_id=explicit_device_id,
+            )
             method_map = {
                 ("calendar", "create"): "calendar.create_event",
                 ("calendar", "update"): "calendar.update_event",
@@ -1043,8 +1050,12 @@ class JourneyCoordinator:
                         },
                     }
                 )
+            from app.services.timezone_service import get_user_timezone, utc_to_local
+
+            user_tz = await get_user_timezone(self.session, j["user_id"])
             for idx, rem_id in enumerate(j.get("reminder_external_ids_json") or []):
                 rem_due = departure_dt or (start_dt - timedelta(hours=2))
+                rem_due_local = utc_to_local(rem_due, user_tz)
                 await self.repo.upsert_action(
                     {
                         "journey_id": j["id"],
@@ -1054,7 +1065,7 @@ class JourneyCoordinator:
                         "operation_type": "reschedule",
                         "specialist_agent": "reminder_agent",
                         "title": f"Reschedule Reminder ({j['booking_code']})",
-                        "preview_summary": f"Move reminder to {rem_due.strftime('%b %d %I:%M %p')}.",
+                        "preview_summary": f"Move reminder to {rem_due_local.strftime('%b %d %I:%M %p')} ({user_tz}).",
                         "idempotency_key": f"{j['booking_id']}:reminders:reschedule:{change_token}:{idx}",
                         "approved_by_user": auto_exec,
                         "status": "APPROVED" if auto_exec else "PENDING_APPROVAL",

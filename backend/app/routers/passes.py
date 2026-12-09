@@ -14,7 +14,8 @@ from app.services.pass_service import (
     backfill_passes_for_existing_bookings,
 )
 
-router = APIRouter(prefix="/api/passes", tags=["Digital Passes & QR Verification"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/passes/*`.
+router = APIRouter(prefix="/api/passes", tags=["Digital Passes & QR Verification (Deprecated)"], deprecated=True)
 
 class CheckInRequest(BaseModel):
     token: str = Field(..., description="High-entropy cryptographic verification token from pass QR code")

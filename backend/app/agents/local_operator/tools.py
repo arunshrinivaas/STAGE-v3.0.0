@@ -16,16 +16,12 @@ def _run_async_or_coro(coro):
     else:
         return asyncio.run(coro)
 
-async def inspect_local_device(device_id: Optional[str] = None) -> Dict[str, Any]:
-    """Inspect local device connection status, authorized workspace root, and adapter health.
-
-    Args:
-        device_id: Optional specific device ID. If omitted, checks user's active connected device.
-
-    Returns:
-        Dictionary with connected status, device name, platform, and authorized directory.
-    """
-    res = await local_status(device_id=device_id)
+async def inspect_local_device(
+    device_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Inspect local device connection status, authorized workspace root, and adapter health."""
+    res = await local_status(device_id=device_id, user_id=user_id)
     return res.model_dump()
 
 async def search_local_workspace(

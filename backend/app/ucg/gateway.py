@@ -215,10 +215,25 @@ class UCGGateway:
         dev_ids = self._user_devices.get(user_id, set())
         return [self._devices[did] for did in dev_ids if did in self._devices]
 
-    def get_first_active_device_for_user(self, user_id: str) -> Optional[DeviceConnection]:
-        """Return the primary active device for a user."""
-        conns = self.get_user_connected_devices(user_id)
-        return conns[0] if conns else None
+    def resolve_explicit_device_for_user(
+        self,
+        *,
+        user_id: Optional[str],
+        device_id: Optional[str],
+    ) -> DeviceConnection:
+        """Resolve an explicitly identified active UCG device owned by the authenticated user."""
+        if not user_id or not str(user_id).strip():
+            raise PermissionError("Authenticated user_id is required to access a local device.")
+        if not device_id or not str(device_id).strip():
+            raise PermissionError("Explicit device_id is required; arbitrary device fallback is disabled.")
+        conn = self.get_connection(device_id.strip())
+        if conn is None:
+            raise RuntimeError(f"UCG device '{device_id}' is not connected.")
+        if conn.user_id != user_id:
+            raise PermissionError(
+                f"Forbidden: Device '{device_id}' does not belong to user '{user_id}'."
+            )
+        return conn
 
     async def broadcast_ping(self) -> None:
         """Send heartbeat pings to detect stale connections."""

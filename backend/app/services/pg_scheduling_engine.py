@@ -327,18 +327,15 @@ class AutonomousSchedulingService:
         }
 
     async def _dispatch_ucg(
-        self, *, user_id: str, method: str, params: Dict[str, Any]
+        self, *, user_id: str, method: str, params: Dict[str, Any], device_id: Optional[str] = None
     ) -> Dict[str, Any]:
         if self._ucg_dispatcher is not None:
             return await self._ucg_dispatcher(method, params)
-        conn = ucg_gateway.get_first_active_device_for_user(user_id)
-        if conn is None:
-            raise RuntimeError(
-                "No active UCG local device daemon connected for this user. "
-                "Pair and start the STAGE Local Daemon to sync Apple Calendar and Reminders."
-            )
-        if conn.user_id != user_id:
-            raise PermissionError("Forbidden: UCG device is not owned by the authenticated user.")
+        target_device_id = device_id or (params.get("device_id") if isinstance(params, dict) else None)
+        conn = ucg_gateway.resolve_explicit_device_for_user(
+            user_id=user_id,
+            device_id=target_device_id,
+        )
 
         adapter_name = "calendar" if "calendar" in method else ("reminders" if "reminder" in method else "filesystem")
         is_mutating = any(
@@ -445,7 +442,7 @@ class AutonomousSchedulingService:
             conflict_detected = False
             conflict_details: Optional[Dict[str, Any]] = None
             if spec["target_adapter"] in ("calendar", "both") and (
-                self._ucg_dispatcher is not None or ucg_gateway.get_first_active_device_for_user(current_user.id) is not None
+                self._ucg_dispatcher is not None
             ):
                 try:
                     c_res = await self._dispatch_ucg(

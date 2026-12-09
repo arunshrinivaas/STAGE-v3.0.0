@@ -13,34 +13,36 @@ from app.ucg.models import (
 from app.ucg.gateway import ucg_gateway
 from app.ucg.security import verify_device_permission
 
+def _resolve_authorized_device_connection(
+    *,
+    device_id: Optional[str],
+    user_id: Optional[str],
+):
+    """Resolve an explicit active UCG device strictly for the authenticated executing principal."""
+    if not user_id or not str(user_id).strip():
+        raise PermissionError("Authenticated user_id is required to access a local device.")
+    if not device_id or not str(device_id).strip():
+        raise PermissionError("Explicit device_id is required to access a local device.")
+    conn = ucg_gateway.get_connection(device_id.strip())
+    if conn is not None and conn.user_id != user_id:
+        raise PermissionError(
+            f"Forbidden: Device '{device_id}' does not belong to user '{user_id}'."
+        )
+    return conn
+
+
 async def local_status(
     device_id: Optional[str] = None,
     user_id: Optional[str] = None,
 ) -> LocalStatusResult:
-    """Inspect local device connection state, authorized workspace root, and adapter health.
-
-    Args:
-        device_id: Optional specific device ID. If omitted, uses user's active device.
-        user_id: Optional user ID for device lookup.
-
-    Returns:
-        Structured LocalStatusResult with connection status and latency.
-    """
-    target_conn = None
-    if device_id:
-        target_conn = ucg_gateway.get_connection(device_id)
-    elif user_id:
-        target_conn = ucg_gateway.get_first_active_device_for_user(user_id)
-    else:
-        # Fallback to any connected device in single-tenant local environment
-        if ucg_gateway._devices:
-            target_conn = next(iter(ucg_gateway._devices.values()))
+    """Inspect local device connection state, authorized workspace root, and adapter health."""
+    target_conn = _resolve_authorized_device_connection(device_id=device_id, user_id=user_id)
 
     if not target_conn:
         return LocalStatusResult(
             connected=False,
             device_id=device_id,
-            active_connections_count=len(ucg_gateway._devices),
+            active_connections_count=len(ucg_gateway.get_user_connected_devices(user_id or "")),
             latency_ms=None,
         )
 
@@ -61,7 +63,7 @@ async def local_status(
             platform=target_conn.platform,
             authorized_directory=raw_res.get("authorized_directory", "~/STAGE_Workspace"),
             read_only=raw_res.get("read_only", True),
-            active_connections_count=len(ucg_gateway._devices),
+            active_connections_count=len(ucg_gateway.get_user_connected_devices(user_id or "")),
             latency_ms=latency,
             supported_adapters=raw_res.get("supported_adapters", ["filesystem"]),
         )
@@ -72,7 +74,7 @@ async def local_status(
             connected=False,
             device_id=target_conn.device_id,
             device_name=target_conn.device_name,
-            active_connections_count=len(ucg_gateway._devices),
+            active_connections_count=len(ucg_gateway.get_user_connected_devices(user_id or "")),
             latency_ms=None,
         )
 
@@ -95,14 +97,7 @@ async def local_search(
         device_id: Optional specific target device ID.
         user_id: Optional user ID to locate active device.
     """
-    target_conn = None
-    if device_id:
-        target_conn = ucg_gateway.get_connection(device_id)
-    elif user_id:
-        target_conn = ucg_gateway.get_first_active_device_for_user(user_id)
-    else:
-        if ucg_gateway._devices:
-            target_conn = next(iter(ucg_gateway._devices.values()))
+    target_conn = _resolve_authorized_device_connection(device_id=device_id, user_id=user_id)
 
     if not target_conn:
         raise RuntimeError("No local device currently connected via UCG Gateway. Please start the STAGE daemon.")
@@ -161,14 +156,7 @@ async def local_read(
         device_id: Optional specific target device ID.
         user_id: Optional user ID to locate active device.
     """
-    target_conn = None
-    if device_id:
-        target_conn = ucg_gateway.get_connection(device_id)
-    elif user_id:
-        target_conn = ucg_gateway.get_first_active_device_for_user(user_id)
-    else:
-        if ucg_gateway._devices:
-            target_conn = next(iter(ucg_gateway._devices.values()))
+    target_conn = _resolve_authorized_device_connection(device_id=device_id, user_id=user_id)
 
     if not target_conn:
         raise RuntimeError("No local device currently connected via UCG Gateway. Please start the STAGE daemon.")
@@ -221,20 +209,16 @@ async def local_sync_booking(
     )
     import uuid
 
-    # Resolve target user
+    # Resolve target user strictly from explicit user_id (never fallback to arbitrary connected device)
     effective_user_id = user_id
     if not effective_user_id:
-        # Fallback to connected device owner if user_id is omitted
-        if device_id:
-            conn = ucg_gateway.get_connection(device_id)
-            if conn:
-                effective_user_id = conn.user_id
-        elif ucg_gateway._devices:
-            conn = next(iter(ucg_gateway._devices.values()))
-            effective_user_id = conn.user_id
-
-    if not effective_user_id:
         raise ValueError("Cannot resolve user identity for booking sync. Please provide user_id.")
+    if device_id:
+        conn = ucg_gateway.get_connection(device_id)
+        if conn is not None and conn.user_id != effective_user_id:
+            raise PermissionError(
+                f"Forbidden: Device '{device_id}' does not belong to user '{effective_user_id}'."
+            )
 
     if not approval_token:
         # Step 1: Preview phase

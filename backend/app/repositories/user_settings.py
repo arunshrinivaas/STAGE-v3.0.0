@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.repositories.base import BaseAsyncRepository
 from app.repositories.exceptions import RepositoryIntegrityError, RepositoryQueryError
+from app.services.timezone_service import DEFAULT_TIMEZONE, normalize_iana_timezone
 
 DEFAULT_RECOMMENDATION_CATEGORIES = ["Music", "Theatre", "Dance", "Spoken Word"]
 
@@ -36,6 +37,7 @@ class UserSettingsRecord(BaseModel):
     calendar_sync_enabled: bool = False
     calendar_provider: str = "download_ics"
     reminder_advance_hours: int = 24
+    timezone: str = DEFAULT_TIMEZONE
     updated_at: datetime
 
     @field_validator("preferred_recommendation_categories", mode="before")
@@ -67,6 +69,14 @@ class UserSettingsUpdate(BaseModel):
     calendar_sync_enabled: bool | None = None
     calendar_provider: str | None = None
     reminder_advance_hours: int | None = None
+    timezone: str | None = None
+
+    @field_validator("timezone", mode="before")
+    @classmethod
+    def _validate_tz(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        return normalize_iana_timezone(str(value))
 
 
 _USER_SETTINGS_COLUMNS = """
@@ -84,6 +94,7 @@ _USER_SETTINGS_COLUMNS = """
     calendar_sync_enabled,
     calendar_provider,
     reminder_advance_hours,
+    timezone,
     updated_at
 """
 
@@ -171,6 +182,7 @@ class UserSettingsRepository(BaseAsyncRepository):
                 calendar_sync_enabled = COALESCE(CAST(:calendar_sync_enabled AS boolean), calendar_sync_enabled),
                 calendar_provider = COALESCE(CAST(:calendar_provider AS text), calendar_provider),
                 reminder_advance_hours = COALESCE(CAST(:reminder_advance_hours AS integer), reminder_advance_hours),
+                timezone = COALESCE(CAST(:timezone AS text), timezone),
                 updated_at = NOW()
             WHERE user_id = :user_id
             RETURNING {_USER_SETTINGS_COLUMNS}
@@ -193,6 +205,7 @@ class UserSettingsRepository(BaseAsyncRepository):
                 "calendar_sync_enabled": updates.calendar_sync_enabled,
                 "calendar_provider": updates.calendar_provider,
                 "reminder_advance_hours": updates.reminder_advance_hours,
+                "timezone": updates.timezone,
             },
             operation="update_user_settings",
         )

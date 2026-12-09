@@ -341,8 +341,10 @@ def verify_and_consume_approval_token(
         UPDATE ucg_approval_tokens
         SET is_used = 1,
             used_at = CURRENT_TIMESTAMP
-        WHERE id = ?;
+        WHERE id = ? AND is_used = 0;
         """, (clean_token,))
+        if cursor.rowcount != 1:
+            return None
 
         try:
             payload = json.loads(row["preview_payload_json"])
@@ -361,19 +363,27 @@ def verify_and_consume_approval_token(
 
 # --- Milestone 2: Idempotency & Audit Ledger ---
 
-def check_idempotency_key(idempotency_key: str) -> Optional[Dict[str, Any]]:
-    """Check if an operation with this idempotency key was previously executed."""
+def check_idempotency_key(idempotency_key: str, *, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Check if an operation with this idempotency key was previously executed (scoped to user_id when supplied)."""
     if not idempotency_key or not idempotency_key.strip():
         return None
 
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
-        SELECT operation_id, user_id, device_id, adapter_name, action,
-               status, external_ref_id, details_json, created_at
-        FROM ucg_audit_ledger
-        WHERE idempotency_key = ?;
-        """, (idempotency_key.strip(),))
+        if user_id:
+            cursor.execute("""
+            SELECT operation_id, user_id, device_id, adapter_name, action,
+                   status, external_ref_id, details_json, created_at
+            FROM ucg_audit_ledger
+            WHERE idempotency_key = ? AND user_id = ?;
+            """, (idempotency_key.strip(), user_id))
+        else:
+            cursor.execute("""
+            SELECT operation_id, user_id, device_id, adapter_name, action,
+                   status, external_ref_id, details_json, created_at
+            FROM ucg_audit_ledger
+            WHERE idempotency_key = ?;
+            """, (idempotency_key.strip(),))
         row = cursor.fetchone()
         if not row:
             return None

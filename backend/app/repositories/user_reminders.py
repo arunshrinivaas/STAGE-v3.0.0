@@ -350,10 +350,18 @@ class UserRemindersRepository(BaseAsyncRepository):
         new_date: str,
         new_time: str | None = None,
         target_timestamp: str | None = None,
+        timezone_name: str = "Asia/Kolkata",
     ) -> UserReminderRecord | None:
         """Reschedule an existing owned reminder and reset status to ``pending``."""
+        from app.services.timezone_service import parse_local_date_time_to_utc
+
         time_val = new_time or "19:00"
-        iso_ts = target_timestamp or f"{new_date}T{time_val}+05:30"
+        if target_timestamp:
+            iso_ts = target_timestamp
+        else:
+            iso_ts = parse_local_date_time_to_utc(
+                new_date, time_val, timezone_name, dst_policy="earliest"
+            ).isoformat()
         return await self.update_reminder(
             reminder_id=reminder_id,
             user_id=user_id,

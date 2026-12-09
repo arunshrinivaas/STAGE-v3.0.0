@@ -5,6 +5,8 @@ import asyncio
 import json
 import logging
 from typing import List, Optional, Dict, Any
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import (
     APIRouter,
     WebSocket,
@@ -16,8 +18,10 @@ from fastapi import (
     status,
 )
 from app.services.auth import require_role
-from app.services.pg_auth import PostgresAuthService, get_pg_current_user
+from app.services.pg_auth import PostgresAuthService, get_pg_current_user, get_pg_db_required
 from app.postgres import get_session_factory
+from app.repositories.mcp_bridge import McpBridgeRepository, compute_consent_digest
+from app.repositories.users import UserRecord
 from app.database import get_db
 from app.ucg.models import (
     PairingCodeRequest,
@@ -328,27 +332,46 @@ async def delete_user_device(
 # --- Direct REST Proxy Endpoints for Deterministic Tool Execution & Testing ---
 
 @router.get("/tools/status", response_model=LocalStatusResult)
-async def get_tool_status(device_id: Optional[str] = None):
-    """Execute local_status tool against connected local device."""
-    return await local_status(device_id=device_id)
+async def get_tool_status(
+    device_id: Optional[str] = None,
+    current_user: UserRecord = Depends(get_pg_current_user),
+):
+    """Execute local_status tool against connected local device owned by authenticated user."""
+    try:
+        return await local_status(device_id=device_id, user_id=current_user.id)
+    except PermissionError as pe:
+        raise HTTPException(status_code=403, detail=str(pe))
+    except RuntimeError as re:
+        raise HTTPException(status_code=503, detail=str(re))
+
 
 @router.post("/tools/search", response_model=LocalSearchResult)
-async def execute_tool_search(payload: LocalSearchParams, device_id: Optional[str] = None):
-    """Execute local_search tool within authorized ~/STAGE_Workspace."""
+async def execute_tool_search(
+    payload: LocalSearchParams,
+    device_id: Optional[str] = None,
+    current_user: UserRecord = Depends(get_pg_current_user),
+):
+    """Execute local_search tool within authorized ~/STAGE_Workspace for authenticated user."""
     try:
         return await local_search(
             query=payload.query,
             subpath=payload.subpath,
             limit=payload.limit,
             device_id=device_id,
+            user_id=current_user.id,
         )
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
     except RuntimeError as re:
         raise HTTPException(status_code=503, detail=str(re))
 
+
 @router.post("/tools/read", response_model=LocalReadResult)
-async def execute_tool_read(payload: LocalReadParams, device_id: Optional[str] = None):
+async def execute_tool_read(
+    payload: LocalReadParams,
+    device_id: Optional[str] = None,
+    current_user: UserRecord = Depends(get_pg_current_user),
+):
     """Execute local_read tool with windowed pagination inside authorized ~/STAGE_Workspace."""
     try:
         return await local_read(
@@ -356,6 +379,7 @@ async def execute_tool_read(payload: LocalReadParams, device_id: Optional[str] =
             offset=payload.offset,
             max_chars=payload.max_chars,
             device_id=device_id,
+            user_id=current_user.id,
         )
     except PermissionError as pe:
         raise HTTPException(status_code=403, detail=str(pe))
@@ -489,3 +513,113 @@ def get_user_audit_ledger(
             d["timestamp"] = d.get("created_at")
             items.append(d)
         return items
+
+
+class BridgeChallengeCreateRequest(BaseModel):
+    device_id: str = Field(..., min_length=1, max_length=80)
+    client_name: str = Field(..., min_length=1, max_length=120)
+    session_id: Optional[str] = Field(default=None, max_length=120)
+    ttl_seconds: int = Field(default=120, ge=10, le=600)
+
+
+class BridgeChallengeConfirmRequest(BaseModel):
+    challenge_id: str = Field(..., min_length=1, max_length=80)
+
+
+class BridgeDeviceRevokeRequest(BaseModel):
+    device_id: str = Field(..., min_length=1, max_length=80)
+
+
+class BridgeConsentCreateRequest(BaseModel):
+    device_id: str = Field(..., min_length=1, max_length=80)
+    tool_name: str = Field(..., min_length=1, max_length=80)
+    action_scope: str = Field(default="execute", min_length=1, max_length=120)
+    resource_id: Optional[str] = Field(default=None, max_length=120)
+    payload: Dict[str, Any] = Field(default_factory=dict)
+    single_use: bool = True
+    ttl_seconds: int = Field(default=300, ge=30, le=86400)
+
+
+@router.post("/bridge/pair/challenge", summary="Create a bound MCP bridge pairing challenge")
+async def create_bridge_pairing_challenge(
+    body: BridgeChallengeCreateRequest,
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    res = await McpBridgeRepository(session).create_challenge(
+        user_id=current_user.id,
+        device_id=body.device_id,
+        client_name=body.client_name,
+        session_id=body.session_id,
+        ttl_seconds=body.ttl_seconds,
+    )
+    await session.commit()
+    return res
+
+
+@router.post("/bridge/pair/confirm", summary="Confirm a pending MCP bridge pairing challenge")
+async def confirm_bridge_pairing_challenge(
+    body: BridgeChallengeConfirmRequest,
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    res = await McpBridgeRepository(session).confirm_challenge(
+        challenge_id=body.challenge_id,
+        user_id=current_user.id,
+    )
+    await session.commit()
+    return res
+
+
+@router.post("/bridge/pair/revoke", summary="Revoke an authenticated user's MCP bridge device credential")
+async def revoke_bridge_device(
+    body: BridgeDeviceRevokeRequest,
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    await McpBridgeRepository(session).revoke_device(
+        device_id=body.device_id,
+        actor_user_id=current_user.id,
+    )
+    await session.commit()
+    return {"status": "revoked", "device_id": body.device_id}
+
+
+@router.post("/bridge/consents", summary="Issue a verifiable server-side MCP bridge consent record")
+async def create_bridge_consent(
+    body: BridgeConsentCreateRequest,
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    digest = compute_consent_digest(
+        tool_name=body.tool_name,
+        action_scope=body.action_scope,
+        resource_id=body.resource_id,
+        payload=body.payload,
+    )
+    res = await McpBridgeRepository(session).create_consent(
+        user_id=current_user.id,
+        device_id=body.device_id,
+        tool_name=body.tool_name,
+        action_scope=body.action_scope,
+        consent_digest=digest,
+        resource_id=body.resource_id,
+        single_use=body.single_use,
+        ttl_seconds=body.ttl_seconds,
+    )
+    await session.commit()
+    return res
+
+
+@router.post("/bridge/consents/{consent_id}/revoke", summary="Revoke a verifiable MCP bridge consent record")
+async def revoke_bridge_consent(
+    consent_id: str,
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session: AsyncSession = Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    await McpBridgeRepository(session).revoke_consent(
+        consent_id=consent_id,
+        actor_user_id=current_user.id,
+    )
+    await session.commit()
+    return {"status": "revoked", "consent_id": consent_id}

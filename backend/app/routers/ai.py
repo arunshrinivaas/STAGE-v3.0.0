@@ -1,12 +1,69 @@
 """FastAPI router for Google ADK AI Multi-Agent commands and progressive streaming."""
 import json
-import asyncio
-from fastapi import APIRouter, HTTPException, status
+from typing import Any, Optional
+from fastapi import APIRouter, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
+from app.postgres import get_session_factory
+from app.repositories.users import UserRecord, UserRepository
 from app.schemas.ai import AiCommandRequest, AiCommandResponse
 from app.services.agent_service import agent_service
+from app.services.auth import get_user_by_token
+from app.services.pg_auth import PostgresAuthService
 
 router = APIRouter(prefix="/api/ai", tags=["Agentic AI & Orchestration"])
+
+
+async def _resolve_ai_principal(
+    authorization: Optional[str],
+    payload: AiCommandRequest,
+) -> tuple[str, Optional[UserRecord], bool]:
+    """Authenticate Bearer token if supplied; fail closed for live (non-mock) execution."""
+    if authorization is not None:
+        if not authorization.startswith("Bearer "):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required. Please provide a valid Bearer token.",
+            )
+        token = authorization[7:].strip()
+        pg_user: Optional[UserRecord] = None
+        factory = get_session_factory()
+        if factory is not None:
+            async with factory() as session:
+                try:
+                    auth_svc = PostgresAuthService(UserRepository(session))
+                    pg_user, _ = await auth_svc.authenticate_token(token)
+                except HTTPException:
+                    pg_user = None
+        if pg_user is not None:
+            if payload.user_id and payload.user_id != pg_user.id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: Cannot execute AI commands on behalf of another user.",
+                )
+            return pg_user.id, pg_user, True
+
+        sqlite_user: Optional[dict[str, Any]] = get_user_by_token(token)
+        if sqlite_user is not None:
+            uid = str(sqlite_user["id"])
+            if payload.user_id and payload.user_id != uid:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: Cannot execute AI commands on behalf of another user.",
+                )
+            return uid, None, True
+
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired or invalid token.",
+        )
+
+    if not payload.force_mock:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required. Please provide a valid Bearer token for live ADK execution.",
+        )
+    return payload.user_id, None, False
+
 
 @router.post(
     "/command",
@@ -14,14 +71,13 @@ router = APIRouter(prefix="/api/ai", tags=["Agentic AI & Orchestration"])
     status_code=status.HTTP_200_OK,
     summary="Execute multi-agent command via STAGE Orchestrator",
 )
-async def execute_ai_command(payload: AiCommandRequest) -> AiCommandResponse:
+async def execute_ai_command(
+    payload: AiCommandRequest,
+    authorization: Optional[str] = Header(None),
+) -> AiCommandResponse:
     """Execute a natural-language command using the Google ADK multi-agent architecture.
 
-    Delegates to `stage_orchestrator`, which dynamically coordinates:
-    - **StageMatch**: Venue discovery and deterministic match scoring.
-    - **CivicAssist**: Regulatory classification, curated guidelines, compliance checklists, and formal drafts.
-    - **ImpactFlow**: Contribution allocations, transparent ledger audits, and deterministic impact reports.
-
+    Delegates to `stage_orchestrator`, which dynamically coordinates all 7 specialists.
     Maintains conversational continuity across requests via `session_id`.
     """
     if not payload.message or not payload.message.strip():
@@ -30,14 +86,20 @@ async def execute_ai_command(payload: AiCommandRequest) -> AiCommandResponse:
             detail="Message content cannot be empty."
         )
 
+    effective_user_id, pg_user, is_authenticated = await _resolve_ai_principal(authorization, payload)
+
     try:
         response = await agent_service.execute_command(
-            user_id=payload.user_id,
+            user_id=effective_user_id,
             message=payload.message.strip(),
             session_id=payload.session_id,
             force_mock=bool(payload.force_mock),
+            current_user=pg_user,
+            is_authenticated=is_authenticated,
         )
         return response
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -48,28 +110,28 @@ async def execute_ai_command(payload: AiCommandRequest) -> AiCommandResponse:
     "/command/stream",
     summary="Progressive streaming execution of multi-agent command via Server-Sent Events",
 )
-async def stream_ai_command(payload: AiCommandRequest):
-    """Stream progressive multi-agent execution events, text fragments, and tool telemetry via SSE.
-
-    Emits SSE events:
-    - `event: acknowledgement`: Immediate receipt acknowledgement.
-    - `event: agent_activity`: Observable agent handoff and tool telemetry.
-    - `event: text_chunk`: Streamed natural language text synthesis.
-    - `event: completed`: Final consolidated AiCommandResponse payload with latency metrics.
-    """
+async def stream_ai_command(
+    payload: AiCommandRequest,
+    authorization: Optional[str] = Header(None),
+):
+    """Stream progressive multi-agent execution events, text fragments, and tool telemetry via SSE."""
     if not payload.message or not payload.message.strip():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Message content cannot be empty."
         )
 
+    effective_user_id, pg_user, is_authenticated = await _resolve_ai_principal(authorization, payload)
+
     async def event_generator():
         try:
             async for sse_event in agent_service.stream_command(
-                user_id=payload.user_id,
+                user_id=effective_user_id,
                 message=payload.message.strip(),
                 session_id=payload.session_id,
                 force_mock=bool(payload.force_mock),
+                current_user=pg_user,
+                is_authenticated=is_authenticated,
             ):
                 event_name = sse_event["event"]
                 data_str = json.dumps(sse_event["data"])

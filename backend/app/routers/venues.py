@@ -15,9 +15,10 @@ from app.schemas.venue import (
 from app.services import venue_cache
 from app.services.venue_cache import invalidate_venue_cache
 from app.services.outbox import record_outbox_event
-from app.services.auth import require_role, get_user_by_token, get_current_user
+from app.services.auth import require_role, get_user_by_token, get_current_user, get_current_user_optional
 
-router = APIRouter(prefix="/api/venues", tags=["Venues"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/venues*` (retains `/cache/stats` temporarily).
+router = APIRouter(prefix="/api/venues", tags=["Venues (Deprecated)"], deprecated=True)
 
 @router.get("/cache/stats")
 def get_venue_cache_stats():
@@ -84,19 +85,40 @@ def row_to_venue(r) -> VenueResponse:
 def get_venues():
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM stage_venues ORDER BY created_at DESC;")
+        cursor.execute(
+            """
+            SELECT * FROM stage_venues
+            WHERE COALESCE(is_published, 1) = 1
+              AND COALESCE(status, 'published') = 'published'
+            ORDER BY created_at DESC;
+            """
+        )
         rows = cursor.fetchall()
         return [row_to_venue(r) for r in rows]
 
 @router.get("/{venue_id}", response_model=VenueResponse)
-def get_venue(venue_id: str):
+def get_venue(
+    venue_id: str,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM stage_venues WHERE id = ?;", (venue_id,))
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Venue not found")
-        return row_to_venue(row)
+        venue = row_to_venue(row)
+        is_pub = bool(venue.isPublished) and (venue.status == "published")
+        is_owner_or_admin = (
+            current_user is not None
+            and (
+                current_user.get("role") == "admin"
+                or (venue.provider_id and current_user.get("id") == venue.provider_id)
+            )
+        )
+        if not is_pub and not is_owner_or_admin:
+            raise HTTPException(status_code=404, detail="Venue not found")
+        return venue
 
 @router.post("", response_model=VenueResponse, status_code=201)
 def create_venue(

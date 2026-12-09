@@ -128,6 +128,9 @@ export function SettingsModal({
   const [reminderHours, setReminderHours] = useState(
     userSettings?.reminder_advance_hours || 24
   );
+  const [userTimezone, setUserTimezone] = useState(
+    userSettings?.timezone || "Asia/Kolkata"
+  );
 
   // Device Intelligence & Detailed Reminders
   const [deviceCaps, setDeviceCaps] = useState<DeviceCapabilities | null>(null);
@@ -279,6 +282,7 @@ export function SettingsModal({
       setAiNotifPref(userSettings.ai_notification_preferences);
       setPrefCategories(userSettings.preferred_recommendation_categories);
       setReminderHours(userSettings.reminder_advance_hours);
+      setUserTimezone(userSettings.timezone || "Asia/Kolkata");
     }
     if (currentUser) {
       setProfileName(currentUser.name || "");
@@ -362,6 +366,7 @@ export function SettingsModal({
         ai_notification_preferences: aiNotifPref as "all" | "urgent" | "none",
         preferred_recommendation_categories: prefCategories,
         reminder_advance_hours: reminderHours,
+        timezone: userTimezone,
       });
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2500);
@@ -957,6 +962,55 @@ export function SettingsModal({
                 </div>
 
                 <div className="space-y-4">
+                  {/* User IANA Timezone Preference */}
+                  <div className="p-4 bg-white border border-[#E8E5DC] rounded-2xl space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold text-[#191817]">
+                          Preferred IANA Timezone
+                        </div>
+                        <div className="text-[11px] text-[#6B665E]">
+                          Used for reminder scheduling, follow-ups, and local time display without altering event UTC instants.
+                        </div>
+                      </div>
+                      <select
+                        aria-label="Preferred IANA Timezone"
+                        value={userTimezone}
+                        onChange={async (e) => {
+                          const nextTz = e.target.value;
+                          setUserTimezone(nextTz);
+                          try {
+                            await updateUserSettings({ timezone: nextTz });
+                            setSaveSuccess(true);
+                            setTimeout(() => setSaveSuccess(false), 2000);
+                          } catch {
+                            setStatusMessage("Failed to update timezone preference.");
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg border border-[#E8E5DC] bg-[#FAF8F4] text-xs text-[#191817]"
+                      >
+                        {[
+                          "Asia/Kolkata",
+                          "UTC",
+                          "America/New_York",
+                          "America/Chicago",
+                          "America/Denver",
+                          "America/Los_Angeles",
+                          "Europe/London",
+                          "Europe/Paris",
+                          "Asia/Dubai",
+                          "Asia/Singapore",
+                          "Asia/Tokyo",
+                          "Australia/Sydney",
+                        ].map((tzOption) => (
+                          <option key={tzOption} value={tzOption}>
+                            {tzOption}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
                   {/* Calendar Integration Actions */}
                   <div className="p-4 bg-white border border-[#E8E5DC] rounded-2xl space-y-3">
                     <div className="text-xs font-semibold text-[#191817] flex items-center gap-1.5">
@@ -1113,7 +1167,7 @@ export function SettingsModal({
                     })()}
 
                     <div className="text-[10px] text-[#8E897F] flex items-center justify-between pt-1">
-                      <span>Timezone: {detailedReminders?.timezone || "Asia/Kolkata (UTC+5:30)"}</span>
+                      <span>Timezone: {userSettings?.timezone || detailedReminders?.timezone || "Asia/Kolkata"}</span>
                       <span>Deduplicated via unique keys</span>
                     </div>
                   </div>

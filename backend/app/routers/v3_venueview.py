@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.repositories.stage_venues import StageVenuesRepository
 from app.repositories.users import UserRecord
 from app.repositories.venueview import (
     AdmissionMode,
@@ -237,22 +238,45 @@ async def create_layout_draft(
     )
 
 
+async def _require_venue_view_access(
+    session: AsyncSession,
+    venue_id: str,
+    current_user: UserRecord,
+) -> bool:
+    """Verify venue visibility; returns True if caller is venue owner or admin."""
+    venue = await StageVenuesRepository(session).get_by_id(venue_id)
+    if venue is None:
+        raise HTTPException(status_code=404, detail="Venue not found.")
+    is_pub = bool(venue.is_published) and (venue.status == "published")
+    is_owner_or_admin = current_user.role == "admin" or (
+        bool(venue.provider_id) and venue.provider_id == current_user.id
+    )
+    if not is_pub and not is_owner_or_admin:
+        raise HTTPException(status_code=404, detail="Venue not found.")
+    return is_owner_or_admin
+
+
 @router.get("/venues/{venue_id}/layouts", response_model=List[VenueLayoutVersionRecord])
 async def list_venue_layouts(
     venue_id: str,
-    _current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> List[VenueLayoutVersionRecord]:
+    is_owner_or_admin = await _require_venue_view_access(session, venue_id, current_user)
     service = VenueViewService(session)
-    return await service.repo.list_layout_versions(venue_id)
+    layouts = await service.repo.list_layout_versions(venue_id)
+    if not is_owner_or_admin:
+        return [l for l in layouts if l.status == "PUBLISHED"]
+    return layouts
 
 
 @router.get("/venues/{venue_id}/published-layout")
 async def get_published_layout(
     venue_id: str,
-    _current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
+    await _require_venue_view_access(session, venue_id, current_user)
     service = VenueViewService(session)
     published = await service.repo.get_latest_published_layout(venue_id)
     if published is None:
@@ -263,10 +287,16 @@ async def get_published_layout(
 @router.get("/layouts/{layout_id}")
 async def get_layout_detail(
     layout_id: str,
-    _current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
     service = VenueViewService(session)
+    layout = await service.repo.get_layout_version(layout_id)
+    if layout is None:
+        raise HTTPException(status_code=404, detail="Layout not found.")
+    is_owner_or_admin = await _require_venue_view_access(session, layout.venue_id, current_user)
+    if layout.status != "PUBLISHED" and not is_owner_or_admin:
+        raise HTTPException(status_code=404, detail="Layout not found.")
     return await service.get_layout_detail(layout_id)
 
 
@@ -462,10 +492,16 @@ async def add_sightline(
 @router.get("/layouts/{layout_id}/capacity")
 async def get_layout_capacity(
     layout_id: str,
-    _current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
     service = VenueViewService(session)
+    layout = await service.repo.get_layout_version(layout_id)
+    if layout is None:
+        raise HTTPException(status_code=404, detail="Layout not found.")
+    is_owner_or_admin = await _require_venue_view_access(session, layout.venue_id, current_user)
+    if layout.status != "PUBLISHED" and not is_owner_or_admin:
+        raise HTTPException(status_code=404, detail="Layout not found.")
     return await service.calculate_validated_capacity(layout_id)
 
 
@@ -497,11 +533,11 @@ async def associate_layout_and_initialize_inventory(
 @router.get("/events/{event_id}/inventory")
 async def get_event_inventory_summary(
     event_id: str,
-    _current_user: UserRecord = Depends(get_pg_current_user),
+    current_user: UserRecord = Depends(get_pg_current_user),
     session: AsyncSession = Depends(get_pg_db_required),
 ) -> Dict[str, Any]:
     service = VenueViewService(session)
-    return await service.get_event_inventory_summary(event_id)
+    return await service.get_event_inventory_summary(event_id, current_user=current_user)
 
 
 # --- Draft Component Update / Delete / Bulk Generate / Clone Endpoints ---

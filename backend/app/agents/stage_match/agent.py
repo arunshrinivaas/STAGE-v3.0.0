@@ -1,7 +1,7 @@
 """StageMatch specialist agent definition using Google ADK."""
 import os
 import sys
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 from google.adk.agents.llm_agent import LlmAgent
 from google.adk.models.google_llm import Gemini
 from google.adk.tools.mcp_tool.mcp_toolset import (
@@ -10,10 +10,10 @@ from google.adk.tools.mcp_tool.mcp_toolset import (
     StdioServerParameters,
 )
 from google.genai import types
+from app.agents.pg_tools_base import TrustedToolContext
 from app.config import settings
+from .pg_tools import get_stage_match_adk_tools
 from .tools import (
-    search_stages,
-    get_stage_details,
     calculate_match_score,
     get_performer_requests,
 )
@@ -57,9 +57,14 @@ def build_venue_mcp_toolset(
     )
 
 
+def _unauthenticated_ctx_provider() -> TrustedToolContext:
+    raise PermissionError("Authenticated TrustedToolContext is required to execute stage_match tools.")
+
+
 def create_stage_match_agent(
     model: Optional[Union[str, Gemini]] = None,
     mcp_toolset: Optional[McpToolset] = None,
+    ctx_provider: Optional[Callable[[], TrustedToolContext]] = None,
 ) -> LlmAgent:
     """Instantiate the StageMatch ADK specialist agent."""
     if isinstance(model, Gemini):
@@ -69,19 +74,15 @@ def create_stage_match_agent(
     else:
         selected_model = Gemini(model=settings.ai_model, client_kwargs={"http_options": types.HttpOptions(timeout=20_000)})
 
-    if mcp_toolset is not None:
+    if mcp_toolset is not None and ctx_provider is None:
         agent_tools = [
             mcp_toolset,
             calculate_match_score,
             get_performer_requests,
         ]
     else:
-        agent_tools = [
-            search_stages,
-            get_stage_details,
-            calculate_match_score,
-            get_performer_requests,
-        ]
+        resolved_ctx_provider = ctx_provider or _unauthenticated_ctx_provider
+        agent_tools = get_stage_match_adk_tools(ctx_provider=resolved_ctx_provider)
 
     return LlmAgent(
         name="stage_match",

@@ -40,7 +40,8 @@ from app.services.financial_settlement import (
 )
 from app.services.change_history import record_event_modification, get_event_change_history
 
-router = APIRouter(prefix="/api", tags=["Events & Bookings"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/events` & `/api/v3/bookings`.
+router = APIRouter(prefix="/api", tags=["Events & Bookings (Deprecated)"], deprecated=True)
 
 # Canonical mappings for baseline seeded events across STAGE
 LEGACY_EVENT_DISCRIMINATORS: Dict[str, Tuple[str, str]] = {

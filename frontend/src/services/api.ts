@@ -76,19 +76,26 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  // Authentication
-  login: (payload: { email: string; password?: string; demoRole?: string }) =>
-    request<{ token: string; user: User }>("/api/auth/login", {
+  // Authentication (PostgreSQL v3)
+  login: (payload: { email: string; password?: string; demoRole?: string }) => {
+    if (payload.demoRole && !payload.password) {
+      return request<{ token: string; user: User }>("/api/v3/auth/demo-login", {
+        method: "POST",
+        body: JSON.stringify({ role: payload.demoRole }),
+      });
+    }
+    return request<{ token: string; user: User }>("/api/v3/auth/login", {
       method: "POST",
-      body: JSON.stringify(payload),
-    }),
+      body: JSON.stringify({ email: payload.email, password: payload.password || "" }),
+    });
+  },
   v3Login: (payload: { email: string; password: string }) =>
     request<{ token: string; user: User }>("/api/v3/auth/login", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
   demoLogin: (payload: { role: RoleType | "admin"; userId?: string }) =>
-    request<{ token: string; user: User }>("/api/auth/demo-login", {
+    request<{ token: string; user: User }>("/api/v3/auth/demo-login", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -106,24 +113,24 @@ export const api = {
     organization?: string;
     focusArea?: string;
   }) =>
-    request<{ token: string; user: User }>("/api/auth/register", {
+    request<{ token: string; user: User }>("/api/v3/auth/register", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getMe: () => request<User>("/api/auth/me"),
+  getMe: () => request<User>("/api/v3/auth/me"),
   logout: () =>
-    request<{ status: string; message: string }>("/api/auth/logout", {
+    request<{ status: string; message: string }>("/api/v3/auth/logout", {
       method: "POST",
     }),
 
-  // Venues
-  getVenues: () => request<StageVenue[]>("/api/venues"),
+  // Venues (PostgreSQL v3)
+  getVenues: () => request<StageVenue[]>("/api/v3/venues"),
   getV3Venues: () => request<StageVenue[]>("/api/v3/venues"),
   getV3Events: () => request<PerformanceEvent[]>("/api/v3/events"),
   getV3Causes: () => request<SocialCause[]>("/api/v3/causes"),
-  getVenue: (venueId: string) => request<StageVenue>(`/api/venues/${venueId}`),
+  getVenue: (venueId: string) => request<StageVenue>(`/api/v3/venues/${venueId}`),
   createVenue: (venue: Omit<StageVenue, "id" | "isDemonstration">) =>
-    request<StageVenue>("/api/venues", {
+    request<StageVenue>("/api/v3/venues", {
       method: "POST",
       body: JSON.stringify(venue),
     }),
@@ -137,28 +144,28 @@ export const api = {
       reason?: string;
     }
   ) =>
-    request<StageVenue>(`/api/venues/${venueId}/availability`, {
+    request<StageVenue>(`/api/v3/venues/${venueId}/availability`, {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
   unpublishVenue: (venueId: string, reason?: string) =>
-    request<StageVenue>(`/api/venues/${venueId}/unpublish`, {
+    request<StageVenue>(`/api/v3/venues/${venueId}/unpublish`, {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
   publishVenue: (venueId: string, reason?: string) =>
-    request<StageVenue>(`/api/venues/${venueId}/publish`, {
+    request<StageVenue>(`/api/v3/venues/${venueId}/publish`, {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
 
-  // Performance Requests
-  getRequests: () => request<PerformanceRequest[]>("/api/requests"),
-  getRequest: (id: string) => request<PerformanceRequest>(`/api/requests/${id}`),
+  // Performance Requests (PostgreSQL v3)
+  getRequests: () => request<PerformanceRequest[]>("/api/v3/requests"),
+  getRequest: (id: string) => request<PerformanceRequest>(`/api/v3/requests/${id}`),
   createRequest: (
     req: Omit<PerformanceRequest, "id" | "status" | "createdAt">
   ) =>
-    request<PerformanceRequest>("/api/requests", {
+    request<PerformanceRequest>("/api/v3/requests", {
       method: "POST",
       body: JSON.stringify(req),
     }),
@@ -166,17 +173,17 @@ export const api = {
     requestId: string,
     updates: Partial<PerformanceRequest>
   ) =>
-    request<PerformanceRequest>(`/api/requests/${requestId}`, {
+    request<PerformanceRequest>(`/api/v3/requests/${requestId}`, {
       method: "PUT",
       body: JSON.stringify(updates),
     }),
   withdrawRequest: (requestId: string, reason?: string) =>
-    request<PerformanceRequest>(`/api/requests/${requestId}/withdraw`, {
+    request<PerformanceRequest>(`/api/v3/requests/${requestId}/withdraw`, {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
   resubmitRequest: (requestId: string) =>
-    request<PerformanceRequest>(`/api/requests/${requestId}/resubmit`, {
+    request<PerformanceRequest>(`/api/v3/requests/${requestId}/resubmit`, {
       method: "POST",
     }),
   updateRequestStatus: (
@@ -184,17 +191,17 @@ export const api = {
     status: "approved" | "rejected" | "pending" | "returned" | "withdrawn",
     reviewNote?: string
   ) =>
-    request<PerformanceRequest>(`/api/requests/${requestId}/status`, {
+    request<PerformanceRequest>(`/api/v3/requests/${requestId}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status, reviewNote }),
     }),
 
-  // Open Talent Opportunities & Applications
-  getTalentOpportunities: () => request<PerformanceEvent[]>("/api/talent/opportunities"),
-  getMyTalentOpportunities: () => request<PerformanceEvent[]>("/api/talent/opportunities/my"),
-  getIncomingTalentApplications: () => request<TalentApplication[]>("/api/talent/applications/incoming"),
+  // Open Talent Opportunities & Applications (PostgreSQL v3)
+  getTalentOpportunities: () => request<PerformanceEvent[]>("/api/v3/talent/opportunities"),
+  getMyTalentOpportunities: () => request<PerformanceEvent[]>("/api/v3/talent/opportunities/my"),
+  getIncomingTalentApplications: () => request<TalentApplication[]>("/api/v3/talent/applications/incoming"),
   getOpportunityApplications: (eventId: string) =>
-    request<TalentApplication[]>(`/api/talent/opportunities/${eventId}/applications`),
+    request<TalentApplication[]>(`/api/v3/talent/opportunities/${eventId}/applications`),
   applyToTalentOpportunity: (
     eventId: string,
     payload: {
@@ -204,26 +211,26 @@ export const api = {
       technicalRequirements?: string;
     }
   ) =>
-    request<TalentApplication>(`/api/talent/opportunities/${eventId}/apply`, {
+    request<TalentApplication>(`/api/v3/talent/opportunities/${eventId}/apply`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getMyTalentApplications: () => request<TalentApplication[]>("/api/talent/applications/my"),
+  getMyTalentApplications: () => request<TalentApplication[]>("/api/v3/talent/applications/my"),
   getTalentApplication: (applicationId: string) =>
-    request<TalentApplication>(`/api/talent/applications/${applicationId}`),
+    request<TalentApplication>(`/api/v3/talent/applications/${applicationId}`),
   withdrawTalentApplication: (applicationId: string, reason?: string) =>
-    request<TalentApplication>(`/api/talent/applications/${applicationId}/withdraw`, {
+    request<TalentApplication>(`/api/v3/talent/applications/${applicationId}/withdraw`, {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
   updateTalentApplicationStatus: (applicationId: string, status: string, reason?: string) =>
-    request<TalentApplication>(`/api/talent/applications/${applicationId}/status`, {
+    request<TalentApplication>(`/api/v3/talent/applications/${applicationId}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status, reason }),
     }),
 
-  // Events & Bookings
-  getEvents: () => request<PerformanceEvent[]>("/api/events"),
+  // Events & Bookings (PostgreSQL v3)
+  getEvents: () => request<PerformanceEvent[]>("/api/v3/events"),
   createEvent: (payload: {
     title: string;
     artForm: string;
@@ -255,12 +262,12 @@ export const api = {
     standingAttendance?: number;
     mixedCapacityLimit?: number;
   }) =>
-    request<PerformanceEvent>("/api/events", {
+    request<PerformanceEvent>("/api/v3/events", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getBookings: () => request<AudienceBooking[]>("/api/bookings"),
-  createBooking: (payload: {
+  getBookings: () => request<AudienceBooking[]>("/api/v3/bookings"),
+  createBooking: async (payload: {
     eventId: string;
     ticketCount: number;
     attendeeName: string;
@@ -273,11 +280,13 @@ export const api = {
     idempotencyKey?: string;
     simulatedOutcome?: "successful" | "failed" | "cancelled";
     holdId?: string;
-  }) =>
-    request<AudienceBooking>("/api/bookings", {
+  }): Promise<AudienceBooking> => {
+    const res = await request<{ booking: AudienceBooking; passes: import("@/types").DigitalPassItem[] }>("/api/v3/bookings", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
+    });
+    return res.booking;
+  },
   createV3Booking: (payload: {
     eventId: string;
     ticketCount: number;
@@ -297,21 +306,21 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   cancelBooking: (bookingId: string, reason?: string) =>
-    request<AudienceBooking>(`/api/bookings/${bookingId}/cancel`, {
+    request<AudienceBooking>(`/api/v3/bookings/${bookingId}/cancel`, {
       method: "POST",
       body: JSON.stringify({ reason: reason || "Cancelled by attendee" }),
     }),
 
-  // Causes & Contributions
-  getCauses: () => request<SocialCause[]>("/api/causes"),
-  getCause: (causeId: string) => request<SocialCause>(`/api/causes/${causeId}`),
+  // Causes & Contributions (PostgreSQL v3)
+  getCauses: () => request<SocialCause[]>("/api/v3/causes"),
+  getCause: (causeId: string) => request<SocialCause>(`/api/v3/causes/${causeId}`),
   createCause: (
     cause: Omit<
       SocialCause,
       "id" | "currentAmount" | "linkedPerformancesCount" | "isDemonstration"
     >
   ) =>
-    request<SocialCause>("/api/causes", {
+    request<SocialCause>("/api/v3/causes", {
       method: "POST",
       body: JSON.stringify(cause),
     }),
@@ -319,29 +328,29 @@ export const api = {
     causeId: string,
     payload: Partial<SocialCause> & { reason?: string }
   ) =>
-    request<SocialCause>(`/api/causes/${causeId}`, {
+    request<SocialCause>(`/api/v3/causes/${causeId}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
   pauseCause: (causeId: string, reason?: string) =>
-    request<SocialCause>(`/api/causes/${causeId}/pause`, {
+    request<SocialCause>(`/api/v3/causes/${causeId}/pause`, {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
   resumeCause: (causeId: string, reason?: string) =>
-    request<SocialCause>(`/api/causes/${causeId}/resume`, {
+    request<SocialCause>(`/api/v3/causes/${causeId}/resume`, {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
   withdrawCause: (causeId: string, reason?: string) =>
-    request<SocialCause>(`/api/causes/${causeId}/withdraw`, {
+    request<SocialCause>(`/api/v3/causes/${causeId}/withdraw`, {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
   getCauseHistory: (causeId: string) =>
-    request<CauseChangeHistoryEntry[]>(`/api/causes/${causeId}/history`),
-  getContributions: () => request<LedgerEntry[]>("/api/contributions"),
-  makeVoluntaryContribution: (
+    request<CauseChangeHistoryEntry[]>(`/api/v3/causes/${causeId}/history`),
+  getContributions: () => request<LedgerEntry[]>("/api/v3/contributions"),
+  makeVoluntaryContribution: async (
     causeId: string,
     payload: {
       amount: number;
@@ -353,21 +362,23 @@ export const api = {
       idempotencyKey?: string;
       simulatedOutcome?: "successful" | "failed" | "cancelled";
     }
-  ) =>
-    request<LedgerEntry>(`/api/causes/${causeId}/contribute`, {
+  ): Promise<LedgerEntry> => {
+    const res = await request<{ contribution: LedgerEntry; settlement?: any }>(`/api/v3/causes/${causeId}/contribute`, {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
+    });
+    return res.contribution;
+  },
 
-  // Notifications
+  // Notifications (PostgreSQL v3)
   getNotifications: () =>
-    request<PlatformNotification[]>("/api/notifications"),
+    request<PlatformNotification[]>("/api/v3/notifications"),
   markNotificationRead: (id: string) =>
-    request<{ status: string; id: string; read: boolean }>(`/api/notifications/${id}/read`, {
+    request<{ status: string; id: string; read: boolean }>(`/api/v3/notifications/${id}/read`, {
       method: "PATCH",
     }),
   markAllNotificationsRead: (role?: string) =>
-    request<{ status: string; message: string }>(role ? `/api/notifications/mark-all-read?role=${role}` : "/api/notifications/mark-all-read", {
+    request<{ status: string; message: string }>(role ? `/api/v3/notifications/mark-all-read?role=${role}` : "/api/v3/notifications/mark-all-read", {
       method: "POST",
     }),
 
@@ -381,10 +392,10 @@ export const api = {
     outbox: any;
     consumers: any;
   }>("/api/events/stats"),
-  getAdminOutboxStats: () => request<any>("/api/events/outbox/stats"),
-  getDeadLetterEvents: (limit: number = 50) => request<any[]>(`/api/events/outbox/dead-letter?limit=${limit}`),
+  getAdminOutboxStats: () => request<any>("/api/v3/events/outbox/stats"),
+  getDeadLetterEvents: (limit: number = 50) => request<any[]>(`/api/v3/events/outbox/dead-letter?limit=${limit}`),
   redriveOutboxEvent: (eventId: string, reason?: string) =>
-    request<any>(`/api/events/outbox/${eventId}/redrive`, {
+    request<any>(`/api/v3/events/outbox/${eventId}/redrive`, {
       method: "POST",
       body: JSON.stringify({ reason }),
     }),
@@ -409,27 +420,27 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // User Settings & Profile
-  getUserSettings: () => request<import("@/types").UserSettings>("/api/users/me/settings"),
+  // User Settings & Profile (PostgreSQL v3)
+  getUserSettings: () => request<import("@/types").UserSettings>("/api/v3/users/me/settings"),
   updateUserSettings: (settings: Partial<import("@/types").UserSettings>) =>
-    request<import("@/types").UserSettings>("/api/users/me/settings", {
+    request<import("@/types").UserSettings>("/api/v3/users/me/settings", {
       method: "PUT",
       body: JSON.stringify(settings),
     }),
   updateUserProfile: (profile: { name?: string; bio?: string; avatar_url?: string }) =>
-    request<User>("/api/users/me/profile", {
+    request<User>("/api/v3/users/me/profile", {
       method: "PUT",
       body: JSON.stringify(profile),
     }),
   changePassword: (payload: { current_password: string; new_password: string }) =>
-    request<{ status: string; message: string }>("/api/users/me/change-password", {
+    request<{ status: string; message: string }>("/api/v3/users/me/change-password", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  // Calendar & Reminders
+  // Calendar & Reminders (PostgreSQL v3)
   getReminders: () =>
-    request<{ reminders: import("@/types").ReminderItem[]; total: number }>("/api/users/me/reminders"),
+    request<{ reminders: import("@/types").ReminderItem[]; total: number }>("/api/v3/users/me/reminders"),
   getCalendarExportUrl: () => `${API_BASE_URL}/api/users/me/calendar.ics`,
 
   // External Auth & Phone
@@ -446,45 +457,45 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Digital Passes & QR Verification
+  // Digital Passes & QR Verification (PostgreSQL v3)
   getPassForBooking: (bookingId: string) =>
-    request<any>(`/api/passes/booking/${bookingId}`),
+    request<any>(`/api/v3/passes/booking/${bookingId}`),
   getMyPasses: () =>
-    request<import("@/types").DigitalPassItem[]>("/api/passes/my-passes"),
+    request<import("@/types").DigitalPassItem[]>("/api/v3/passes/my-passes/details"),
   verifyPassToken: (token: string) =>
-    request<{ valid: boolean; status: string; message: string; passDetails?: any }>(`/api/passes/verify/${encodeURIComponent(token)}`),
+    request<{ valid: boolean; status: string; message: string; passDetails?: any }>(`/api/v3/passes/verify/${encodeURIComponent(token)}`),
   checkInPass: (token: string, deviceInfo?: string) =>
-    request<{ status: string; message: string; passDetails: any }>("/api/passes/check-in", {
+    request<{ status: string; message: string; passDetails: any }>("/api/v3/passes/check-in", {
       method: "POST",
       body: JSON.stringify({ token, device_info: deviceInfo || "web-scanner" }),
     }),
   getCheckinAudits: () =>
-    request<any[]>("/api/passes/audit/check-ins"),
+    request<any[]>("/api/v3/passes/audit/check-ins"),
 
-  // Reminders Management
+  // Reminders Management (PostgreSQL v3)
   getUserReminders: () =>
-    request<{ pending: any[]; completed: any[]; missed: any[]; total: number; timezone: string }>("/api/reminders"),
+    request<{ pending: any[]; completed: any[]; missed: any[]; total: number; timezone: string }>("/api/v3/reminders"),
   createReminder: (payload: { title: string; target_date: string; target_time?: string; venue?: string; category?: string; advance_hours?: number }) =>
-    request<any>("/api/reminders", {
+    request<any>("/api/v3/reminders", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
   rescheduleReminder: (reminderId: string, newDate: string, newTime?: string) =>
-    request<{ status: string; message: string }>(`/api/reminders/${reminderId}/reschedule`, {
+    request<{ status: string; message: string }>(`/api/v3/reminders/${reminderId}/reschedule`, {
       method: "PATCH",
       body: JSON.stringify({ new_date: newDate, new_time: newTime || "19:00" }),
     }),
   updateReminderStatus: (reminderId: string, status: "pending" | "completed" | "cancelled") =>
-    request<{ status: string; message: string }>(`/api/reminders/${reminderId}/status`, {
+    request<{ status: string; message: string }>(`/api/v3/reminders/${reminderId}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),
     }),
   deleteReminder: (reminderId: string) =>
-    request<{ status: string; message: string }>(`/api/reminders/${reminderId}`, {
+    request<{ status: string; message: string }>(`/api/v3/reminders/${reminderId}`, {
       method: "DELETE",
     }),
 
-  // Financial Settlements & Ledger
+  // Financial Settlements & Ledger (PostgreSQL v3)
   previewAllocation: (
     grossAmount: number,
     perfPct?: number,
@@ -492,7 +503,7 @@ export const api = {
     venuePct?: number,
     refundsAndDeductions?: number
   ) =>
-    request<{ status: string; allocation: any; disclaimer: string }>("/api/settlements/calculate-preview", {
+    request<{ status: string; allocation: any; disclaimer: string }>("/api/v3/settlements/calculate-preview", {
       method: "POST",
       body: JSON.stringify({
         gross_amount: grossAmount,
@@ -504,15 +515,27 @@ export const api = {
       }),
     }),
   listSettlements: (status?: string) =>
-    request<any[]>(status ? `/api/settlements?status=${status}` : "/api/settlements"),
-  getSettlement: (settlementId: string) =>
-    request<{ settlement: any; reconciliation: any }>(`/api/settlements/${settlementId}`),
-  executeSettlement: (settlementId: string) =>
-    request<{ status: string; message: string; settlement: any; reconciliation: any }>(`/api/settlements/${settlementId}/execute`, {
+    request<any[]>(status ? `/api/v3/settlements?status=${status}` : "/api/v3/settlements"),
+  getSettlement: async (settlementId: string) => {
+    const res = await request<{ settlement: any; allocation?: any; ledger?: any[] }>(`/api/v3/settlements/${settlementId}`);
+    return {
+      settlement: res.settlement,
+      reconciliation: res.allocation ?? null,
+    };
+  },
+  executeSettlement: async (settlementId: string) => {
+    const settlement = await request<any>(`/api/v3/settlements/${settlementId}/execute`, {
       method: "POST",
-    }),
+    });
+    return {
+      status: "success",
+      message: "Settlement executed",
+      settlement,
+      reconciliation: null,
+    };
+  },
   auditSettlement: (settlementId: string) =>
-    request<any>(`/api/settlements/${settlementId}/reconciliation`),
+    request<any>(`/api/v3/settlements/${settlementId}/allocations`),
   getSettlementFormulaAudit: () =>
     request<any>("/api/settlements/audit/formula-impact"),
 
@@ -677,28 +700,30 @@ export const api = {
       body: JSON.stringify(updates),
     }),
 
-  // Event Mutations & Change History
+  // Event Mutations & Change History (PostgreSQL v3)
   updateEvent: (eventId: string, data: EventUpdatePayload) =>
-    request<PerformanceEvent>(`/api/events/${eventId}`, {
+    request<PerformanceEvent>(`/api/v3/events/${eventId}`, {
       method: "PUT",
       body: JSON.stringify(data),
     }),
   applyStandardAllocation: (eventId: string) =>
-    request<PerformanceEvent>(`/api/events/${eventId}/apply-standard-allocation`, {
+    request<PerformanceEvent>(`/api/v3/events/${eventId}/apply-standard-allocation`, {
       method: "POST",
     }),
   getEventHistory: (eventId: string) =>
-    request<EventChangeHistoryItem[]>(`/api/events/${eventId}/history`),
+    request<EventChangeHistoryItem[]>(`/api/v3/events/${eventId}/history`),
   cancelEvent: (eventId: string, reason?: string) =>
-    request<PerformanceEvent>(`/api/events/${eventId}/cancel`, {
+    request<PerformanceEvent>(`/api/v3/events/${eventId}/cancel`, {
       method: "POST",
       body: JSON.stringify({ reason: reason || "Cancelled by organiser" }),
     }),
-  updateVenue: (venueId: string, data: VenueUpdatePayload) =>
-    request<{ status: string; message: string; venue: StageVenue }>(`/api/venues/${venueId}`, {
+  updateVenue: async (venueId: string, data: VenueUpdatePayload) => {
+    const venue = await request<StageVenue>(`/api/v3/venues/${venueId}`, {
       method: "PUT",
       body: JSON.stringify(data),
-    }),
+    });
+    return { status: "success", message: "Venue updated", venue };
+  },
 
   // Help & FAQ Centre & Grounded Help Agent
   getFaqs: (query?: string, category?: string, role?: string) => {
@@ -733,6 +758,40 @@ export const api = {
     ),
   getAgenticTask: (taskId: string) =>
     request<import("@/types").AgenticTaskDetail>(`/api/v3/agentic/tasks/${taskId}`),
+  getAgenticTaskSteps: (taskId: string) =>
+    request<import("@/types").AgenticTaskDetail["steps"]>(`/api/v3/agentic/tasks/${taskId}/steps`),
+  getAgenticTaskActivity: (taskId: string) =>
+    request<Array<Record<string, unknown>>>(`/api/v3/agentic/tasks/${taskId}/activity`),
+  listAgenticDelegations: () =>
+    request<Array<{
+      id: string;
+      granting_user_id: string;
+      requesting_user_id: string;
+      target_user_id: string;
+      allowed_tools: string[];
+      status: string;
+      expires_at?: string;
+      created_at?: string;
+    }>>("/api/v3/agentic/delegations"),
+  createAgenticDelegation: (payload: {
+    requesting_user_id: string;
+    target_user_id: string;
+    allowed_tools: string[];
+    objective_id?: string;
+    expires_in_hours?: number;
+  }) =>
+    request<any>("/api/v3/agentic/delegations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  approveAgenticDelegation: (delegationId: string) =>
+    request<any>(`/api/v3/agentic/delegations/${delegationId}/approve`, {
+      method: "POST",
+    }),
+  revokeAgenticDelegation: (delegationId: string) =>
+    request<any>(`/api/v3/agentic/delegations/${delegationId}/revoke`, {
+      method: "POST",
+    }),
   pauseAgenticTask: (taskId: string) =>
     request<import("@/types").AgenticTask>(`/api/v3/agentic/tasks/${taskId}/pause`, {
       method: "POST",
@@ -799,6 +858,25 @@ export const api = {
     request<import("@/types").CommunicationMessage>(`/api/v3/agentic/comms/messages/${messageId}/send`, {
       method: "POST",
     }),
+  createAgenticCommsDraft: (payload: {
+    recipientType: string;
+    recipientName: string;
+    recipientEmail?: string;
+    subject: string;
+    bodyText: string;
+    taskId?: string;
+    actionCategory?: string;
+    attachments?: Array<{ filename: string; mime_type?: string; content_base64: string }>;
+  }) =>
+    request<import("@/types").CommunicationMessage>("/api/v3/agentic/comms/messages", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  removeAgenticCommsAttachment: (messageId: string, attachmentId: string) =>
+    request<import("@/types").CommunicationMessage>(
+      `/api/v3/agentic/comms/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: "DELETE" }
+    ),
   revokeCommsAccount: (accountId: string) =>
     request<import("@/types").CommunicationAccount>(`/api/v3/agentic/comms/accounts/${accountId}`, {
       method: "DELETE",
@@ -812,6 +890,50 @@ export const api = {
     request<import("@/types").CivicPermissionCase[]>(
       eventId ? `/api/v3/agentic/civic-cases?event_id=${encodeURIComponent(eventId)}` : "/api/v3/agentic/civic-cases"
     ),
+  listCivicAuthorities: (params?: { jurisdiction?: string; city?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.jurisdiction) qs.set("jurisdiction", params.jurisdiction);
+    if (params?.city) qs.set("city", params.city);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<import("@/types").CivicAuthority[]>(`/api/v3/agentic/civic-authorities${suffix}`);
+  },
+  assessCivicPermissions: (payload: Record<string, any>) =>
+    request<Record<string, any>>("/api/v3/agentic/civic-cases/assess", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  createCivicCase: (payload: Record<string, any>) =>
+    request<import("@/types").CivicPermissionCase>("/api/v3/agentic/civic-cases", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getCivicCaseDetail: (caseId: string) =>
+    request<{ case: import("@/types").CivicPermissionCase; activities: Array<Record<string, any>> }>(
+      `/api/v3/agentic/civic-cases/${caseId}`
+    ),
+  prepareCivicDocument: (caseId: string, payload: { documentTitle?: string; applicationData?: Record<string, any> }) =>
+    request<{ case: import("@/types").CivicPermissionCase; document: import("@/types").MunicipalIntimationDocument; validation_report: Record<string, any> }>(
+      `/api/v3/agentic/civic-cases/${caseId}/documents`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  listCivicDocuments: (caseId: string) =>
+    request<import("@/types").MunicipalIntimationDocument[]>(`/api/v3/agentic/civic-cases/${caseId}/documents`),
+  submitCivicCase: (
+    caseId: string,
+    payload: { channel: string; approvalId?: string; subject?: string; body?: string; dispatchImmediately?: boolean }
+  ) =>
+    request<{ case: import("@/types").CivicPermissionCase; submission_result: Record<string, any> }>(
+      `/api/v3/agentic/civic-cases/${caseId}/submit`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
+  scheduleCivicReminder: (
+    caseId: string,
+    payload: { title: string; targetDate: string; targetTime?: string; advanceHours?: number }
+  ) =>
+    request<{ case: import("@/types").CivicPermissionCase; reminder_id: string; timezone: string; local_iso: string }>(
+      `/api/v3/agentic/civic-cases/${caseId}/reminders`,
+      { method: "POST", body: JSON.stringify(payload) }
+    ),
   prepareCivicCorrespondence: (caseId: string) =>
     request<{ case_id: string; message: import("@/types").CommunicationMessage }>(
       `/api/v3/agentic/civic-cases/${caseId}/correspondence`,
@@ -820,6 +942,109 @@ export const api = {
 
   // STAGE v3 Venues & VenueView Digital Twin (/api/v3/venues & /api/v3/venueview)
   listMyVenuesV3: () => request<StageVenue[]>("/api/v3/venues/my"),
+
+  // STAGE v3 Provider Operations (/api/v3/provider-ops)
+  getProviderVenueProfile: (venueId: string) =>
+    request<{ venue: Record<string, any>; profile: Record<string, any> | null }>(
+      `/api/v3/provider-ops/venues/${venueId}/profile`
+    ),
+  upsertProviderVenueProfile: (venueId: string, payload: Record<string, any>) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/venues/${venueId}/profile`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  listProviderAvailability: (venueId: string) =>
+    request<{ venue_id: string; recurring_rules: any[]; active_slots: any[] }>(
+      `/api/v3/provider-ops/venues/${venueId}/availability`
+    ),
+  createProviderAvailabilitySlot: (venueId: string, payload: Record<string, any>) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/venues/${venueId}/availability/slots`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listProviderBookingRequests: (venueId?: string) =>
+    request<any[]>(
+      venueId
+        ? `/api/v3/provider-ops/booking-requests?venue_id=${encodeURIComponent(venueId)}`
+        : "/api/v3/provider-ops/booking-requests"
+    ),
+  confirmProviderBookingRequest: (bookingRequestId: string, approvalId?: string) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/booking-requests/${bookingRequestId}/confirm`, {
+      method: "POST",
+      body: JSON.stringify({ approval_id: approvalId || null }),
+    }),
+  cancelProviderBookingRequest: (bookingRequestId: string) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/booking-requests/${bookingRequestId}/cancel`, {
+      method: "POST",
+    }),
+  getProviderCompliance: (venueId: string) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/venues/${venueId}/compliance`),
+  addProviderComplianceDoc: (venueId: string, payload: Record<string, any>) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/venues/${venueId}/compliance`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listProviderChecklists: (venueId: string) =>
+    request<any[]>(`/api/v3/provider-ops/venues/${venueId}/checklists`),
+  createProviderChecklist: (venueId: string, payload: Record<string, any>) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/venues/${venueId}/checklists`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  listProviderStaffTasks: (venueId: string) =>
+    request<any[]>(`/api/v3/provider-ops/venues/${venueId}/staff-tasks`),
+  createProviderStaffTask: (venueId: string, payload: Record<string, any>) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/venues/${venueId}/staff-tasks`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateProviderStaffTaskStatus: (taskId: string, status: string) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/staff-tasks/${taskId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  getProviderSettlements: (venueId: string) =>
+    request<Record<string, any>>(`/api/v3/provider-ops/venues/${venueId}/settlements`),
+
+  // STAGE v3 Performer Operations (/api/v3/performer-ops)
+  getPerformerOpsProfile: () =>
+    request<{ user_id: string; base_profile: Record<string, any> | null; operations_profile: Record<string, any> | null }>(
+      "/api/v3/performer-ops/profile"
+    ),
+  upsertPerformerOpsProfile: (payload: Record<string, any>) =>
+    request<Record<string, any>>("/api/v3/performer-ops/profile", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  listPerformerPortfolio: () => request<any[]>("/api/v3/performer-ops/portfolio"),
+  addPerformerPortfolioAsset: (payload: Record<string, any>) =>
+    request<Record<string, any>>("/api/v3/performer-ops/portfolio", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  discoverPerformerOpportunities: (notifyNew = false) =>
+    request<Record<string, any>>(
+      `/api/v3/performer-ops/opportunities/discover?notify_new=${notifyNew ? "true" : "false"}`,
+      { method: "POST" }
+    ),
+  listPerformerApplicationWorkflows: () => request<any[]>("/api/v3/performer-ops/applications"),
+  preparePerformerApplication: (payload: { event_id: string; statement_override?: string }) =>
+    request<Record<string, any>>("/api/v3/performer-ops/applications/prepare", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  submitPerformerApplicationWorkflow: (workflowId: string, approvalId?: string) =>
+    request<Record<string, any>>(`/api/v3/performer-ops/applications/${workflowId}/submit`, {
+      method: "POST",
+      body: JSON.stringify({ approval_id: approvalId || null }),
+    }),
+  listPerformerCalendar: () => request<any[]>("/api/v3/performer-ops/calendar"),
+  schedulePerformerCommitment: (payload: Record<string, any>) =>
+    request<Record<string, any>>("/api/v3/performer-ops/calendar", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getPerformerEarnings: () => request<Record<string, any>>("/api/v3/performer-ops/earnings"),
 
   listVenueLayouts: (venueId: string) =>
     request<import("@/types").VenueLayoutVersion[]>(`/api/v3/venueview/venues/${venueId}/layouts`),

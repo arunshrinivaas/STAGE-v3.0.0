@@ -3,16 +3,18 @@
 Preserves existing opaque bearer-token response contracts under `/api/v3/auth`
 and `/api/v3/users` without altering legacy SQLite routes or dual-writing.
 """
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 
 from app.repositories.exceptions import RepositoryError
+from app.repositories.user_reminders import UserRemindersRepository
 from app.repositories.user_settings import UserSettingsRepository, UserSettingsUpdate
 from app.repositories.users import UserRecord
 from app.schemas.settings import UserSettingsModel, UserSettingsUpdateRequest
-from app.schemas.auth import AuthResponse, LoginRequest, RegisterRequest
+from app.schemas.auth import AuthResponse, DemoLoginRequest, LoginRequest, RegisterRequest
 from app.schemas.settings import ChangePasswordRequest, UpdateProfileRequest
 from app.schemas.user import UserResponse
 from app.services.pg_auth import (
@@ -21,6 +23,7 @@ from app.services.pg_auth import (
     get_pg_current_user,
     get_pg_db_required,
 )
+from app.services.pg_seed_data import is_synthetic_seeding_allowed
 
 router = APIRouter(prefix="/api/v3", tags=["Identity v3 (PostgreSQL)"])
 
@@ -152,9 +155,81 @@ async def v3_get_my_settings(
             calendar_sync_enabled=rec.calendar_sync_enabled,
             calendar_provider=rec.calendar_provider,
             reminder_advance_hours=rec.reminder_advance_hours,
+            timezone=rec.timezone,
         )
     except RepositoryError:
         raise HTTPException(status_code=503, detail="PostgreSQL settings service is unavailable.")
+
+
+_DEMO_ROLE_TO_USER = {
+    "performer": "usr-aarav",
+    "provider": "usr-heritage",
+    "audience": "usr-rhea",
+    "organiser": "usr-delta",
+    "admin": "usr-admin",
+}
+
+
+@router.post("/auth/demo-login", response_model=AuthResponse)
+async def v3_demo_login(
+    payload: DemoLoginRequest,
+    auth_service: PostgresAuthService = Depends(get_pg_auth_service),
+):
+    if not is_synthetic_seeding_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail="Demo login is disabled outside development/test environments.",
+        )
+    try:
+        target_user_id = payload.userId or _DEMO_ROLE_TO_USER.get(payload.role, "usr-aarav")
+        user = await auth_service.users.get_by_id(target_user_id)
+        if user is None:
+            row = (
+                await auth_service.session.execute(
+                    text("SELECT id FROM users WHERE role = :role ORDER BY id ASC LIMIT 1"),
+                    {"role": payload.role},
+                )
+            ).mappings().first()
+            if row is not None:
+                user = await auth_service.users.get_by_id(row["id"])
+        if user is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Demo user for role '{payload.role}' not found.",
+            )
+        raw_token = await auth_service._issue_session(user.id, user.role)
+        return AuthResponse(token=raw_token, user=_to_user_response(user))
+    except RepositoryError:
+        raise HTTPException(status_code=503, detail="PostgreSQL identity service is unavailable.")
+
+
+@router.get("/users/me/reminders")
+async def v3_get_my_reminders(
+    current_user: UserRecord = Depends(get_pg_current_user),
+    session=Depends(get_pg_db_required),
+) -> Dict[str, Any]:
+    try:
+        rows = await UserRemindersRepository(session).list_for_user(
+            user_id=current_user.id,
+            include_cancelled=False,
+            limit=200,
+        )
+        items = [
+            {
+                "id": r.id,
+                "title": r.title,
+                "date": r.target_date,
+                "time": r.target_time or "",
+                "venue": r.venue or "",
+                "status": r.status,
+                "type": r.category,
+                "note": None,
+            }
+            for r in rows
+        ]
+        return {"reminders": items, "total": len(items)}
+    except RepositoryError:
+        raise HTTPException(status_code=503, detail="PostgreSQL reminders service is unavailable.")
 
 
 @router.put("/users/me/settings", response_model=UserSettingsModel)
@@ -183,6 +258,7 @@ async def v3_update_my_settings(
             calendar_sync_enabled=rec.calendar_sync_enabled,
             calendar_provider=rec.calendar_provider,
             reminder_advance_hours=rec.reminder_advance_hours,
+            timezone=rec.timezone,
         )
     except RepositoryError:
         raise HTTPException(status_code=503, detail="PostgreSQL settings service is unavailable.")

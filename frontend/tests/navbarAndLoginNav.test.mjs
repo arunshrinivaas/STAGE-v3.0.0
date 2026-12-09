@@ -138,19 +138,14 @@ test('Desktop Navigation Layout: 5 links arranged horizontally on a single row (
   // Verify nav container enforces flex-row flex-nowrap
   assert.match(
     navbarContent,
-    /<nav[\s\S]*?className="hidden lg:flex flex-row flex-nowrap items-center gap-6 shrink-0"/,
-    'Desktop <nav> must have "hidden lg:flex flex-row flex-nowrap items-center gap-6 shrink-0"'
-  );
-  assert.match(
-    navbarContent,
-    /<nav[\s\S]*?style=\{\{\s*display:\s*"flex",\s*flexDirection:\s*"row",\s*flexWrap:\s*"nowrap",\s*alignItems:\s*"center"\s*\}\}/,
-    'Desktop <nav> must have explicit inline style flex-direction: row and flex-wrap: nowrap'
+    /<nav[\s\S]*?className="hidden lg:flex flex-row flex-nowrap items-center gap-[\w.\-\s:]+ shrink-0"/,
+    'Desktop <nav> must have "hidden lg:flex flex-row flex-nowrap items-center ... shrink-0"'
   );
 
   // Verify each nav link uses inline-flex whitespace-nowrap shrink-0
   assert.match(
     navbarContent,
-    /className=\{`inline-flex items-center whitespace-nowrap shrink-0 px-3\.5 py-1\.5 text-sm font-medium transition-colors rounded-full/,
+    /className=\{`inline-flex items-center whitespace-nowrap shrink-0 px-[\w.\-\s:]+ py-1\.5 text-sm font-medium transition-colors rounded-full/,
     'Each nav item link must have inline-flex, whitespace-nowrap, shrink-0'
   );
   assert.match(

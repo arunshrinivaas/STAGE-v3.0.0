@@ -16,6 +16,7 @@ import {
 import { Badge } from "@/components/ui/Badge";
 import { PerformanceRequest } from "@/types";
 import { useStageStore } from "@/context/StageStoreContext";
+import { api } from "@/services/api";
 
 interface ProviderAiDecisionSupportProps {
   onRequestApproved: (id: string, title: string, note?: string) => void;
@@ -28,12 +29,16 @@ export function ProviderAiDecisionSupport({
   onRequestRejected,
   onRequestReturned,
 }: ProviderAiDecisionSupportProps) {
-  const { requests, venues, events } = useStageStore();
+  const { requests, venues, events, currentUser } = useStageStore();
   const pendingRequests = requests.filter((r) => r.status === "pending");
 
   const [selectedRequestId, setSelectedRequestId] = useState<string>(
     pendingRequests[0]?.id || ""
   );
+  const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
+  const [aiAnalysis, setAiAnalysis] = useState<string | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [isExecutingDecision, setIsExecutingDecision] = useState(false);
 
   // Active target request
   const activeRequest =
@@ -88,16 +93,39 @@ export function ProviderAiDecisionSupport({
     setConfirmModal({ type, request: activeRequest });
   };
 
-  const handleExecuteConfirmedAction = () => {
-    if (!confirmModal) return;
-    if (confirmModal.type === "approve") {
-      onRequestApproved(confirmModal.request.id, confirmModal.request.title, responseNote);
-    } else if (confirmModal.type === "reject") {
-      onRequestRejected(confirmModal.request.id, confirmModal.request.title, responseNote);
-    } else {
-      onRequestReturned?.(confirmModal.request.id, confirmModal.request.title, responseNote);
+  const handleAnalyzeWithAi = async () => {
+    if (!activeRequest || isAnalyzingAi) return;
+    setIsAnalyzingAi(true);
+    setAiError(null);
+    try {
+      const uid = currentUser?.id || "anonymous";
+      const res = await api.executeAiCommand({
+        user_id: uid,
+        message: `Evaluate venue availability, acoustic fit, and compliance checklist for pitch '${activeRequest.title}' (${activeRequest.artForm}, ${activeRequest.expectedAudienceSize} guests) at ${targetVenue?.name || "venue"} on ${activeRequest.date}.`,
+      });
+      setAiAnalysis(res.final_response);
+    } catch (err: any) {
+      setAiError(err?.message || "Failed to run STAGE AI decision analysis.");
+    } finally {
+      setIsAnalyzingAi(false);
     }
-    setConfirmModal(null);
+  };
+
+  const handleExecuteConfirmedAction = () => {
+    if (!confirmModal || isExecutingDecision) return;
+    setIsExecutingDecision(true);
+    try {
+      if (confirmModal.type === "approve") {
+        onRequestApproved(confirmModal.request.id, confirmModal.request.title, responseNote);
+      } else if (confirmModal.type === "reject") {
+        onRequestRejected(confirmModal.request.id, confirmModal.request.title, responseNote);
+      } else {
+        onRequestReturned?.(confirmModal.request.id, confirmModal.request.title, responseNote);
+      }
+      setConfirmModal(null);
+    } finally {
+      setIsExecutingDecision(false);
+    }
   };
 
   if (!activeRequest) {
@@ -176,7 +204,15 @@ export function ProviderAiDecisionSupport({
               By <strong>{activeRequest.performerName}</strong> ({activeRequest.performerHandle}) · Proposed Date: <strong>{activeRequest.date}</strong> ({activeRequest.time})
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleAnalyzeWithAi}
+              disabled={isAnalyzingAi}
+              className="px-3 py-1 rounded-full text-xs font-medium bg-[#C85A32] text-white hover:bg-[#B24D28] disabled:opacity-50 transition-colors"
+            >
+              {isAnalyzingAi ? "Analyzing via STAGE AI..." : "Run STAGE AI Analysis"}
+            </button>
             <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-[#EDF5ED] text-[#2D6638] border border-[#CFE4CF]">
               {matchScore}% Compatibility
             </span>
@@ -185,6 +221,20 @@ export function ProviderAiDecisionSupport({
             </span>
           </div>
         </div>
+
+        {aiError && (
+          <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs">
+            {aiError}
+          </div>
+        )}
+        {aiAnalysis && (
+          <div className="p-3 rounded-xl bg-white border border-[#E8E5DC] text-xs text-[#191817] whitespace-pre-wrap">
+            <span className="text-[10px] font-mono uppercase text-[#C85A32] block mb-1">
+              STAGE AI Decision Analysis
+            </span>
+            {aiAnalysis}
+          </div>
+        )}
 
         {/* Evaluation Metrics Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">

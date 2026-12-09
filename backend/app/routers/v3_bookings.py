@@ -8,7 +8,10 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_frontend_url
 
 from app.repositories import DigitalPassRecord, EventAttendanceSummary, EventRecord, UserRecord
 from app.repositories.exceptions import RepositoryError
@@ -126,6 +129,75 @@ async def v3_get_my_passes(
         return await service.list_my_passes(authenticated_user=current_user)
     except RepositoryError:
         raise HTTPException(status_code=503, detail="PostgreSQL pass service is unavailable.")
+
+
+@router.get("/passes/my-passes/details")
+async def v3_get_my_passes_details(
+    current_user: UserRecord = Depends(get_pg_current_user),
+    service: PostgresBookingWorkflowService = Depends(_get_workflow_service),
+) -> List[Dict[str, Any]]:
+    """Return enriched DigitalPassItem camelCase records from PostgreSQL."""
+    try:
+        base_query = """
+            SELECT p.id AS pass_id, p.booking_id, p.event_id, p.user_id, p.booking_code,
+                   p.pass_index,
+                   COALESCE(p.attendee_name, b.attendee_name) AS pass_attendee_name,
+                   COALESCE(p.attendee_email, b.attendee_email) AS pass_attendee_email,
+                   p.attendee_age,
+                   p.verification_token, p.status AS pass_status,
+                   p.issued_at, p.used_at,
+                   b.ticket_count, b.total_paid,
+                   b.linked_cause_name, b.cause_contribution_amount, b.booked_at,
+                   e.title AS event_title, e.date AS event_date, e.time AS event_time,
+                   e.venue_name, e.city, e.image_url, e.art_form, e.sub_genre
+            FROM digital_passes p
+            JOIN bookings b ON p.booking_id = b.id
+            JOIN events e ON p.event_id = e.id
+        """
+        params: Dict[str, Any] = {}
+        if current_user.role != "admin":
+            base_query += " WHERE (p.user_id = :user_id OR LOWER(b.attendee_email) = LOWER(:email))"
+            params = {"user_id": current_user.id, "email": current_user.email.strip()}
+        base_query += " ORDER BY p.issued_at DESC, p.pass_index ASC"
+
+        rows = (await service.session.execute(text(base_query), params)).mappings().all()
+        frontend_base = get_frontend_url()
+        results: List[Dict[str, Any]] = []
+        for r in rows:
+            verification_token = r["verification_token"]
+            ticket_count = max(1, int(r["ticket_count"] or 1))
+            results.append({
+                "passId": r["pass_id"],
+                "bookingId": r["booking_id"],
+                "eventId": r["event_id"],
+                "bookingCode": r["booking_code"],
+                "passIndex": r["pass_index"],
+                "verificationToken": verification_token,
+                "verificationUrl": f"{frontend_base}/verify-pass?token={verification_token}",
+                "status": r["pass_status"],
+                "issuedAt": r["issued_at"].isoformat() if hasattr(r["issued_at"], "isoformat") else str(r["issued_at"] or ""),
+                "usedAt": r["used_at"].isoformat() if hasattr(r["used_at"], "isoformat") else (str(r["used_at"]) if r["used_at"] else None),
+                "ticketCount": 1,
+                "bookingTicketCount": ticket_count,
+                "totalPaid": round(float(r["total_paid"] or 0) / ticket_count, 2),
+                "attendeeName": r["pass_attendee_name"],
+                "attendeeEmail": r["pass_attendee_email"],
+                "attendeeAge": r["attendee_age"],
+                "linkedCauseName": r["linked_cause_name"],
+                "causeContributionAmount": float(r["cause_contribution_amount"] or 0),
+                "bookedAt": r["booked_at"].isoformat() if hasattr(r["booked_at"], "isoformat") else str(r["booked_at"] or ""),
+                "eventTitle": r["event_title"],
+                "eventDate": r["event_date"],
+                "eventTime": r["event_time"],
+                "venueName": r["venue_name"],
+                "city": r["city"],
+                "imageUrl": r["image_url"],
+                "artForm": r["art_form"],
+                "subGenre": r["sub_genre"],
+            })
+        return results
+    except RepositoryError:
+        raise HTTPException(status_code=503, detail="PostgreSQL pass details service is unavailable.")
 
 
 @router.post("/passes/check-in")

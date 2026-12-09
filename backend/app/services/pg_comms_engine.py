@@ -39,6 +39,12 @@ from app.repositories.performer_profiles import PerformerProfilesRepository
 from app.repositories.stage_venues import StageVenuesRepository
 from app.repositories.user_reminders import UserRemindersRepository
 from app.repositories.users import UserRecord, UserRepository
+from app.services.attachment_validator import (
+    ValidatedAttachment,
+    sanitize_attachment_filename,
+    validate_attachments as validate_attachment_batch,
+    validate_header_value,
+)
 from app.services.pg_agentic_policy import PolicyEngineService
 from app.services.pg_scheduling_engine import clamp_to_working_hours, validate_timezone
 
@@ -133,6 +139,21 @@ class GmailUncertainOutcomeError(GmailProviderError):
         super().__init__(message, status_code=None, error_code="uncertain_outcome", retryable=False, uncertain_outcome=True)
 
 
+def _normalize_attachment_metadata(attachments: Optional[List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    normalized: List[Dict[str, Any]] = []
+    for att in attachments or []:
+        normalized.append(
+            {
+                "attachment_id": str(att.get("attachment_id") or ""),
+                "filename": str(att.get("filename") or att.get("name") or ""),
+                "mime_type": str(att.get("mime_type") or ""),
+                "size_bytes": int(att.get("size_bytes") or 0),
+                "sha256_digest": str(att.get("sha256_digest") or ""),
+            }
+        )
+    return normalized
+
+
 def compute_message_content_hash(
     *,
     recipient_email: Optional[str],
@@ -146,12 +167,66 @@ def compute_message_content_hash(
             "recipient_email": (recipient_email or "").strip().lower(),
             "subject": subject or "",
             "body_text": body_text or "",
-            "attachments": attachments or [],
+            "attachments": _normalize_attachment_metadata(attachments),
         },
         sort_keys=True,
         separators=(",", ":"),
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def build_mime_email(
+    *,
+    to_email: str,
+    subject: str,
+    body_text: str,
+    body_html: Optional[str] = None,
+    rfc_message_id: Optional[str] = None,
+    attachments: Optional[List[Dict[str, Any]]] = None,
+) -> EmailMessage:
+    """Construct a standards-compliant RFC 5322 / MIME email with optional attachments."""
+    safe_to = validate_header_value(to_email.strip(), field_name="recipient_email")
+    safe_subject = validate_header_value(subject, field_name="subject")
+
+    msg = EmailMessage()
+    msg["To"] = safe_to
+    msg["Subject"] = safe_subject
+    if rfc_message_id:
+        msg["Message-ID"] = validate_header_value(rfc_message_id.strip(), field_name="Message-ID")
+
+    msg.set_content(body_text or "")
+    if body_html:
+        msg.add_alternative(body_html, subtype="html")
+
+    for att in attachments or []:
+        raw_bytes = att.get("content_bytes")
+        if not isinstance(raw_bytes, (bytes, bytearray)) or len(raw_bytes) == 0:
+            raise GmailProviderError(
+                "Attachment binary content is missing or invalid during MIME construction.",
+                status_code=400,
+                error_code="invalid_attachment_content",
+                retryable=False,
+            )
+        filename = sanitize_attachment_filename(str(att.get("filename") or att.get("name") or "attachment"))
+        mime_type = validate_header_value(
+            str(att.get("mime_type") or att.get("detected_mime_type") or "application/octet-stream").strip().lower(),
+            field_name="attachment mime_type",
+        )
+        if "/" not in mime_type:
+            raise GmailProviderError(
+                "Invalid MIME type for attachment.",
+                status_code=400,
+                error_code="invalid_attachment_mime",
+                retryable=False,
+            )
+        maintype, subtype = mime_type.split("/", 1)
+        msg.add_attachment(
+            bytes(raw_bytes),
+            maintype=maintype,
+            subtype=subtype,
+            filename=filename,
+        )
+    return msg
 
 
 def _origin_key(url_str: str) -> Optional[tuple[str, str, int]]:
@@ -470,24 +545,28 @@ class GmailOAuthProvider:
         to_email: str,
         subject: str,
         body_text: str,
+        body_html: Optional[str] = None,
         thread_id: Optional[str] = None,
         attachments: Optional[List[Dict[str, Any]]] = None,
         rfc_message_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        if attachments:
-            raise GmailProviderError(
-                "Email attachments are not supported by Gmail provider yet; dispatch rejected to prevent silent omission.",
-                status_code=400,
-                error_code="attachments_unsupported",
-                retryable=False,
+        try:
+            msg = build_mime_email(
+                to_email=to_email,
+                subject=subject,
+                body_text=body_text,
+                body_html=body_html,
+                rfc_message_id=rfc_message_id,
+                attachments=attachments,
             )
+        except HTTPException as exc:
+            raise GmailProviderError(
+                str(exc.detail),
+                status_code=exc.status_code,
+                error_code="invalid_mime_message",
+                retryable=False,
+            ) from exc
 
-        msg = EmailMessage()
-        msg["To"] = to_email
-        msg["Subject"] = subject
-        if rfc_message_id:
-            msg["Message-ID"] = rfc_message_id
-        msg.set_content(body_text)
         raw_b64 = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
         payload: Dict[str, Any] = {"raw": raw_b64}
         if thread_id:
@@ -800,25 +879,58 @@ class AutonomousCommsService:
             )
         return contacts
 
-    def validate_attachments(self, attachments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        validated: List[Dict[str, Any]] = []
-        for att in attachments:
-            ref = str(att.get("source_ref") or "").strip()
-            if ".." in ref or ref.startswith("/etc") or ref.startswith("/System"):
-                raise HTTPException(status_code=403, detail=f"Unsafe attachment path blocked: '{ref}'")
-            size_b = int(att.get("size_bytes") or 0)
-            if size_b > _MAX_ATTACHMENT_BYTES:
-                raise HTTPException(status_code=400, detail="Attachment exceeds 10MB limit.")
-            validated.append(
-                {
-                    "name": str(att.get("name") or "attachment.pdf"),
-                    "mime_type": str(att.get("mime_type") or "application/pdf"),
-                    "source_ref": ref,
-                    "size_bytes": size_b,
-                    "verified": True,
-                }
-            )
-        return validated
+    def validate_attachments(self, attachments: List[Dict[str, Any]]) -> List[ValidatedAttachment]:
+        return validate_attachment_batch(attachments)
+
+    async def _create_message_approval(
+        self,
+        *,
+        msg: CommunicationMessageRecord,
+        task_id: str,
+        step_id: str,
+        user_id: str,
+        action_category: str,
+        recipient_type: str,
+        recipient_name: str,
+        recipient_email: Optional[str],
+        subject: str,
+        body_text: str,
+        attachments_meta: List[Dict[str, Any]],
+        reason: str,
+    ) -> CommunicationMessageRecord:
+        content_hash = compute_message_content_hash(
+            recipient_email=recipient_email,
+            subject=subject,
+            body_text=body_text,
+            attachments=attachments_meta,
+        )
+        appr = await self.agentic_repo.create_approval(
+            task_id=task_id,
+            step_id=step_id,
+            user_id=user_id,
+            action_category=action_category,
+            specialist_agent="communications",
+            title=f"Send {recipient_type} email: {subject[:60]}",
+            reason=reason,
+            consequence=(
+                f"Approving authorizes dispatching email to {recipient_email or '(missing email)'}. "
+                "Official civic submissions still require human review."
+            ),
+            proposed_payload={
+                "message_id": msg.id,
+                "task_id": task_id,
+                "action": action_category,
+                "recipient_name": recipient_name,
+                "recipient_email": recipient_email,
+                "subject": subject,
+                "body_text": body_text,
+                "attachments": attachments_meta,
+                "content_hash": content_hash,
+            },
+        )
+        updated = await self.comms_repo.update_message(message_id=msg.id, approval_id=appr.id)
+        assert updated is not None
+        return updated
 
     # --- Draft & Policy Gating ---
     async def prepare_draft(
@@ -838,13 +950,16 @@ class AutonomousCommsService:
         idempotency_key: Optional[str] = None,
     ) -> CommunicationMessageRecord:
         await self.policy.get_or_create_default_policies(current_user.id)
-        safe_attachments = self.validate_attachments(attachments or [])
+        if recipient_email:
+            validate_header_value(recipient_email.strip(), field_name="recipient_email")
+        validate_header_value(subject, field_name="subject")
+        validated_atts = self.validate_attachments(attachments or [])
 
         decision = await self.policy.evaluate_action(
             user_id=current_user.id,
             action_category=action_category,
         )
-        if safe_attachments:
+        if validated_atts:
             att_dec = await self.policy.evaluate_action(
                 user_id=current_user.id,
                 action_category="external_attachment_send",
@@ -852,73 +967,129 @@ class AutonomousCommsService:
             if not att_dec.allowed:
                 decision = att_dec
 
-        thread = await self.comms_repo.create_thread(
-            user_id=current_user.id,
-            task_id=task_id,
-            event_id=event_id,
-            subject=subject,
-            recipient_type=recipient_type,
-        )
-
-        initial_status = "DRAFTED"
-        if not decision.allowed:
-            initial_status = "CANCELLED"
-        elif decision.requires_approval:
-            initial_status = "AWAITING_APPROVAL"
-
-        msg = await self.comms_repo.create_message(
-            thread_id=thread.id,
-            user_id=current_user.id,
-            task_id=task_id,
-            step_id=step_id,
-            direction="OUTBOUND",
-            recipient_email=recipient_email,
-            recipient_name=recipient_name,
-            recipient_type=recipient_type,
-            subject=subject,
-            body_text=body_text,
-            attachments_json=safe_attachments,
-            action_category=action_category,
-            status=initial_status,  # type: ignore[arg-type]
-            idempotency_key=idempotency_key,
-        )
-
-        if initial_status == "AWAITING_APPROVAL" and task_id and step_id:
-            content_hash = compute_message_content_hash(
-                recipient_email=recipient_email,
+        async with self.comms_repo.session.begin_nested():
+            thread = await self.comms_repo.create_thread(
+                user_id=current_user.id,
+                task_id=task_id,
+                event_id=event_id,
                 subject=subject,
-                body_text=body_text,
-                attachments=safe_attachments,
+                recipient_type=recipient_type,
             )
-            appr = await self.agentic_repo.create_approval(
+
+            initial_status = "DRAFTED"
+            if not decision.allowed:
+                initial_status = "CANCELLED"
+            elif decision.requires_approval or validated_atts:
+                initial_status = "AWAITING_APPROVAL"
+
+            msg = await self.comms_repo.create_message(
+                thread_id=thread.id,
+                user_id=current_user.id,
                 task_id=task_id,
                 step_id=step_id,
-                user_id=current_user.id,
+                direction="OUTBOUND",
+                recipient_email=recipient_email,
+                recipient_name=recipient_name,
+                recipient_type=recipient_type,
+                subject=subject,
+                body_text=body_text,
+                attachments_json=[],
                 action_category=action_category,
-                specialist_agent="communications",
-                title=f"Send {recipient_type} email: {subject[:60]}",
-                reason=decision.reason,
-                consequence=(
-                    f"Approving authorizes dispatching email to {recipient_email or '(missing email)'}. "
-                    "Official civic submissions still require human review."
-                ),
-                proposed_payload={
-                    "message_id": msg.id,
-                    "task_id": task_id,
-                    "action": action_category,
-                    "recipient_name": recipient_name,
-                    "recipient_email": recipient_email,
-                    "subject": subject,
-                    "body_text": body_text,
-                    "attachments": safe_attachments,
-                    "content_hash": content_hash,
-                },
+                status=initial_status,  # type: ignore[arg-type]
+                idempotency_key=idempotency_key,
             )
-            updated = await self.comms_repo.update_message(message_id=msg.id, approval_id=appr.id)
-            assert updated is not None
-            msg = updated
+
+            attachments_meta: List[Dict[str, Any]] = []
+            for v_att in validated_atts:
+                att_id = f"att-{uuid.uuid4().hex[:12]}"
+                await self.comms_repo.create_attachment(
+                    attachment_id=att_id,
+                    message_id=msg.id,
+                    user_id=current_user.id,
+                    filename=v_att.filename,
+                    detected_mime_type=v_att.mime_type,
+                    size_bytes=v_att.size_bytes,
+                    sha256_digest=v_att.sha256_digest,
+                    content_bytes=v_att.content_bytes,
+                )
+                attachments_meta.append(v_att.to_metadata(att_id))
+
+            if attachments_meta:
+                updated_with_atts = await self.comms_repo.update_message(
+                    message_id=msg.id,
+                    attachments_json=attachments_meta,
+                )
+                assert updated_with_atts is not None
+                msg = updated_with_atts
+
+            if initial_status == "AWAITING_APPROVAL" and task_id and step_id:
+                msg = await self._create_message_approval(
+                    msg=msg,
+                    task_id=task_id,
+                    step_id=step_id,
+                    user_id=current_user.id,
+                    action_category=action_category,
+                    recipient_type=recipient_type,
+                    recipient_name=recipient_name,
+                    recipient_email=recipient_email,
+                    subject=subject,
+                    body_text=body_text,
+                    attachments_meta=attachments_meta,
+                    reason=decision.reason,
+                )
 
         return msg
+
+    async def remove_attachment(
+        self,
+        *,
+        message_id: str,
+        attachment_id: str,
+        current_user: UserRecord,
+    ) -> CommunicationMessageRecord:
+        msg = await self.comms_repo.get_message(message_id)
+        if msg is None:
+            raise HTTPException(status_code=404, detail="Communication message not found.")
+        if current_user.role != "admin" and msg.user_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Forbidden: You do not own this message.")
+        if msg.status in ("SENDING", "SENT", "UNKNOWN_OUTCOME"):
+            raise HTTPException(status_code=409, detail="Cannot modify attachments after dispatch.")
+
+        deleted = await self.comms_repo.delete_attachment_for_user(
+            attachment_id=attachment_id,
+            message_id=msg.id,
+            user_id=msg.user_id,
+        )
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Attachment not found.")
+
+        remaining_meta = [
+            a for a in (msg.attachments_json or []) if str(a.get("attachment_id") or "") != attachment_id
+        ]
+        new_status = "AWAITING_APPROVAL" if msg.status == "APPROVED" or msg.approval_id else msg.status
+        updated = await self.comms_repo.update_message(
+            message_id=msg.id,
+            attachments_json=remaining_meta,
+            status=new_status,
+            last_error="Attachment removed; re-approval required." if msg.status == "APPROVED" else msg.last_error,
+        )
+        assert updated is not None
+        if msg.task_id and msg.step_id and new_status == "AWAITING_APPROVAL":
+            updated = await self._create_message_approval(
+                msg=updated,
+                task_id=msg.task_id,
+                step_id=msg.step_id,
+                user_id=msg.user_id,
+                action_category=msg.action_category,
+                recipient_type=msg.recipient_type,
+                recipient_name=msg.recipient_name or "",
+                recipient_email=msg.recipient_email,
+                subject=msg.subject,
+                body_text=msg.body_text,
+                attachments_meta=remaining_meta,
+                reason="Attachment removed; updated content requires approval.",
+            )
+        return updated
 
     async def _ensure_valid_access_token(
         self,
@@ -1018,14 +1189,78 @@ class AutonomousCommsService:
             assert cancelled is not None
             return cancelled
 
+        # Verify owner-isolated stored attachments and integrity against metadata
+        db_attachments = await self.comms_repo.list_attachments_for_message(
+            message_id=msg.id,
+            user_id=msg.user_id,
+        )
+        expected_meta = _normalize_attachment_metadata(msg.attachments_json)
+        if len(db_attachments) != len(expected_meta):
+            await self.comms_repo.update_message(
+                message_id=msg.id,
+                status="AWAITING_APPROVAL",
+                last_error="Attachment set modified or missing; re-approval required.",
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="Attachment integrity mismatch; new approval required.",
+            )
+
+        att_by_id = {a.id: a for a in db_attachments}
+        verified_meta: List[Dict[str, Any]] = []
+        dispatch_attachments: List[Dict[str, Any]] = []
+        for meta in expected_meta:
+            att_id = meta["attachment_id"]
+            rec = att_by_id.get(att_id)
+            if rec is None or rec.message_id != msg.id or rec.user_id != msg.user_id:
+                await self.comms_repo.update_message(
+                    message_id=msg.id,
+                    status="AWAITING_APPROVAL",
+                    last_error="Attachment ownership or reference mismatch; re-approval required.",
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail="Attachment integrity mismatch; new approval required.",
+                )
+            actual_digest = hashlib.sha256(rec.content_bytes).hexdigest()
+            if (
+                actual_digest != rec.sha256_digest
+                or actual_digest != meta["sha256_digest"]
+                or len(rec.content_bytes) != rec.size_bytes
+                or len(rec.content_bytes) != meta["size_bytes"]
+                or rec.filename != meta["filename"]
+                or rec.detected_mime_type != meta["mime_type"]
+            ):
+                await self.comms_repo.update_message(
+                    message_id=msg.id,
+                    status="AWAITING_APPROVAL",
+                    last_error="Attachment content modified after approval; re-approval required.",
+                )
+                raise HTTPException(
+                    status_code=409,
+                    detail="Attachment content modified after approval; new approval required.",
+                )
+            verified_meta.append(meta)
+            dispatch_attachments.append(
+                {
+                    "filename": rec.filename,
+                    "mime_type": rec.detected_mime_type,
+                    "content_bytes": rec.content_bytes,
+                }
+            )
+
         # Mandatory approval + exact content-hash validation (auto_approved_by_step cannot bypass)
-        requires_approval = decision.requires_approval or msg.action_category in {
-            "external_email_send",
-            "civic_authority_correspondence",
-            "thread_reply",
-            "followup_message",
-            "external_attachment_send",
-        }
+        requires_approval = (
+            decision.requires_approval
+            or bool(verified_meta)
+            or msg.action_category in {
+                "external_email_send",
+                "civic_authority_correspondence",
+                "thread_reply",
+                "followup_message",
+                "external_attachment_send",
+            }
+        )
         if requires_approval:
             if not msg.approval_id:
                 await self.comms_repo.update_message(message_id=msg.id, status="AWAITING_APPROVAL")
@@ -1033,16 +1268,28 @@ class AutonomousCommsService:
                     status_code=409,
                     detail="Message requires an explicit approval record before dispatch.",
                 )
-            appr = await self.agentic_repo.get_approval(msg.approval_id)
-            if appr is None or appr.user_id != msg.user_id or appr.status != "APPROVED":
+            from app.agents.pg_tools_base import verify_persisted_approval
+
+            try:
+                appr = await verify_persisted_approval(
+                    self.session,
+                    approval_id=msg.approval_id,
+                    authorized_user_ids=[msg.user_id],
+                    expected_task_id=msg.task_id,
+                    expected_step_id=msg.step_id,
+                    expected_specialist_agent="communications",
+                    expected_resource_keys={"message_id": msg.id} if msg.task_id and msg.step_id else None,
+                    consume=False,
+                )
+            except HTTPException:
                 await self.comms_repo.update_message(message_id=msg.id, status="AWAITING_APPROVAL")
-                raise HTTPException(status_code=409, detail="Message requires user approval before dispatch.")
+                raise HTTPException(status_code=409, detail="Message requires valid unexpired user approval before dispatch.")
             expected_hash = (appr.proposed_payload or {}).get("content_hash")
             actual_hash = compute_message_content_hash(
                 recipient_email=msg.recipient_email,
                 subject=msg.subject,
                 body_text=msg.body_text,
-                attachments=msg.attachments_json,
+                attachments=verified_meta,
             )
             if not expected_hash or actual_hash != expected_hash:
                 await self.comms_repo.update_message(
@@ -1054,15 +1301,6 @@ class AutonomousCommsService:
                     status_code=409,
                     detail="Message content modified after approval; new approval required.",
                 )
-
-        if msg.attachments_json:
-            failed = await self.comms_repo.update_message(
-                message_id=msg.id,
-                status="FAILED",
-                last_error="Email attachments are not supported by Gmail provider yet; dispatch rejected.",
-            )
-            assert failed is not None
-            return failed
 
         if not msg.recipient_email or not _EMAIL_RE.match(msg.recipient_email.strip()):
             failed = await self.comms_repo.update_message(
@@ -1096,17 +1334,30 @@ class AutonomousCommsService:
 
         rfc_mid = msg.rfc_message_id or f"<stage-{msg.id}@stage.local>"
         attempt_id = f"datt-{uuid.uuid4().hex[:12]}"
-        locked = await self.comms_repo.acquire_sending_lock(
-            message_id=msg.id,
-            user_id=msg.user_id,
-            attempt_id=attempt_id,
-            rfc_message_id=rfc_mid,
-        )
-        if locked is None:
-            raise HTTPException(
-                status_code=409,
-                detail="Message dispatch is already in progress or ineligible for resend.",
+        async with self.session.begin_nested():
+            locked = await self.comms_repo.acquire_sending_lock(
+                message_id=msg.id,
+                user_id=msg.user_id,
+                attempt_id=attempt_id,
+                rfc_message_id=rfc_mid,
             )
+            if locked is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Message dispatch is already in progress or ineligible for resend.",
+                )
+
+            if requires_approval:
+                assert msg.approval_id is not None
+                consumed_appr = await self.agentic_repo.consume_approval(
+                    approval_id=msg.approval_id,
+                    step_id=msg.step_id,
+                )
+                if consumed_appr is None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Approval expired or already consumed; re-approval required.",
+                    )
 
         thread = await self.comms_repo.get_thread(locked.thread_id)
         try:
@@ -1117,7 +1368,7 @@ class AutonomousCommsService:
                     subject=locked.subject,
                     body_text=locked.body_text,
                     thread_id=thread.provider_thread_id if thread else None,
-                    attachments=locked.attachments_json,
+                    attachments=dispatch_attachments,
                     rfc_message_id=rfc_mid,
                 )
             except GmailAuthError:
@@ -1129,7 +1380,7 @@ class AutonomousCommsService:
                     subject=locked.subject,
                     body_text=locked.body_text,
                     thread_id=thread.provider_thread_id if thread else None,
-                    attachments=locked.attachments_json,
+                    attachments=dispatch_attachments,
                     rfc_message_id=rfc_mid,
                 )
 
@@ -1230,8 +1481,11 @@ class AutonomousCommsService:
             thread_id=msg.thread_id, status="ACTIVE", provider_thread_id=provider_thread_id
         )
 
-        # Schedule follow-up within business hours (09:00-18:00)
-        tz = validate_timezone("Asia/Kolkata")
+        # Schedule follow-up within business hours (09:00-18:00) in the user's configured timezone
+        from app.services.timezone_service import get_user_timezone
+
+        user_tz_name = await get_user_timezone(self.comms_repo.session, msg.user_id)
+        tz = validate_timezone(user_tz_name)
         due_local = clamp_to_working_hours(
             (datetime.now(timezone.utc) + timedelta(hours=48)).astimezone(tz),
             wh_start=9,
@@ -1243,6 +1497,7 @@ class AutonomousCommsService:
             message_id=msg.id,
             user_id=msg.user_id,
             due_at=due_local.astimezone(timezone.utc),
+            timezone_name=user_tz_name,
         )
         await self.outbox_repo.record_event(
             event_type="agentic_comms.message_sent",

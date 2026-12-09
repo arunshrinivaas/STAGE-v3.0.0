@@ -12,7 +12,8 @@ from app.services.reminder_service import (
     create_custom_reminder,
 )
 
-router = APIRouter(prefix="/api/reminders", tags=["Reminders & Scheduling"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/reminders`.
+router = APIRouter(prefix="/api/reminders", tags=["Reminders & Scheduling (Deprecated)"], deprecated=True)
 
 class CreateReminderRequest(BaseModel):
     title: str = Field(..., min_length=2, max_length=200)

@@ -20,7 +20,8 @@ from app.services.financial_settlement import (
     _hydrate_settlement_row,
 )
 
-router = APIRouter(prefix="/api/settlements", tags=["Financial Settlements & Ledger"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/settlements/*` (retains `/audit/formula-impact` temporarily).
+router = APIRouter(prefix="/api/settlements", tags=["Financial Settlements & Ledger (Deprecated)"], deprecated=True)
 
 class AllocationPreviewRequest(BaseModel):
     gross_amount: float = Field(..., gt=0)

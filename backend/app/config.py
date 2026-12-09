@@ -11,6 +11,45 @@ if os.path.exists(env_path):
 else:
     load_dotenv()
 
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
+SUPPORTED_GEMINI_MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
+
+
+def validate_gemini_model_name(model_name: Optional[str]) -> str:
+    """Validate that the configured Gemini model ID is in SUPPORTED_GEMINI_MODELS."""
+    cleaned = (model_name or "").strip()
+    if not cleaned or cleaned not in SUPPORTED_GEMINI_MODELS:
+        raise ValueError(
+            f"Unsupported or retired STAGE_AI_MODEL '{cleaned or '<empty>'}'. "
+            f"Supported models: {', '.join(SUPPORTED_GEMINI_MODELS)}."
+        )
+    return cleaned
+
+_PLACEHOLDER_KEY_PREFIXES = (
+    "your_",
+    "replace_with_",
+    "changeme",
+    "placeholder",
+    "test_placeholder",
+)
+
+
+def is_valid_gemini_api_key(value: Optional[str]) -> bool:
+    """Return True only if value is a non-empty, non-placeholder Gemini API key."""
+    if not value or not isinstance(value, str):
+        return False
+    cleaned = value.strip()
+    if len(cleaned) < 12:
+        return False
+    lower = cleaned.lower()
+    return not any(lower.startswith(p) for p in _PLACEHOLDER_KEY_PREFIXES)
+
+
+def _resolve_gemini_api_key() -> Optional[str]:
+    raw = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    return raw.strip() if is_valid_gemini_api_key(raw) else None
+
+
 class Settings(BaseModel):
     app_name: str = "STAGE API"
     app_description: str = "Backend API for the STAGE platform — Where Talent Meets Purpose"
@@ -45,8 +84,23 @@ class Settings(BaseModel):
     frontend_url: str = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
 
     # Google Gemini & ADK Model Settings
-    gemini_api_key: str | None = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
-    ai_model: str = os.getenv("STAGE_AI_MODEL", "gemini-2.5-flash")
+    gemini_api_key: Optional[str] = Field(default_factory=_resolve_gemini_api_key)
+    ai_model: str = Field(
+        default_factory=lambda: (os.getenv("STAGE_AI_MODEL") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    )
+
+    def is_gemini_configured(self) -> bool:
+        """Return True when a non-placeholder Gemini API key is configured."""
+        return is_valid_gemini_api_key(self.gemini_api_key)
+
+    def validate_gemini_config(self) -> None:
+        """Fail closed if Gemini credentials or model configuration are invalid (never logs secrets)."""
+        if not self.is_gemini_configured():
+            raise ValueError(
+                "Gemini API key is not configured or is still set to a placeholder value. "
+                "Set GEMINI_API_KEY (or GOOGLE_API_KEY) in backend/.env."
+            )
+        validate_gemini_model_name(self.ai_model)
 
     # Travel Intelligence — Zero-Cost OSRM Default + Optional Google Routes (Task 25.6 / 25.6.2)
     travel_routing_provider: str = Field(
@@ -87,6 +141,18 @@ class Settings(BaseModel):
     )
     gmail_max_retries: int = Field(
         default_factory=lambda: max(0, min(5, int(os.getenv("GMAIL_MAX_RETRIES", "2"))))
+    )
+    gmail_max_attachment_bytes: int = Field(
+        default_factory=lambda: max(
+            1024,
+            min(25 * 1024 * 1024, int(os.getenv("GMAIL_MAX_ATTACHMENT_BYTES", str(10 * 1024 * 1024)))),
+        )
+    )
+    gmail_max_aggregate_attachment_bytes: int = Field(
+        default_factory=lambda: max(
+            1024,
+            min(25 * 1024 * 1024, int(os.getenv("GMAIL_MAX_AGGREGATE_ATTACHMENT_BYTES", str(20 * 1024 * 1024)))),
+        )
     )
 
     # Redis Venue Search Cache

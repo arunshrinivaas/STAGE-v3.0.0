@@ -41,6 +41,7 @@ from app.routers.v3_discovery import router as v3_discovery_router
 from app.routers.v3_events import router as v3_events_router
 from app.routers.v3_financial import router as v3_financial_router
 from app.routers.v3_notifications import router as v3_notifications_router
+from app.routers.v3_reminders import router as v3_reminders_router
 from app.routers.v3_requests import router as v3_requests_router
 from app.routers.v3_talent import (
     applications_router as v3_applications_router,
@@ -50,6 +51,8 @@ from app.routers.v3_talent import (
 from app.routers.v3_venues import router as v3_venues_router
 from app.routers.v3_venueview import router as v3_venueview_router
 from app.routers.v3_journeys import router as v3_journeys_router
+from app.routers.v3_provider_ops import router as v3_provider_ops_router
+from app.routers.v3_performer_ops import router as v3_performer_ops_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -123,10 +126,13 @@ app.include_router(v3_auth_router)
 app.include_router(v3_bookings_router)
 app.include_router(v3_causes_router)
 app.include_router(v3_venues_router)
+app.include_router(v3_provider_ops_router)
+app.include_router(v3_performer_ops_router)
 app.include_router(v3_events_router)
 app.include_router(v3_discovery_router)
 app.include_router(v3_financial_router)
 app.include_router(v3_notifications_router)
+app.include_router(v3_reminders_router)
 app.include_router(v3_requests_router)
 app.include_router(v3_talent_router)
 app.include_router(v3_opportunities_router)

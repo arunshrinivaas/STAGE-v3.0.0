@@ -26,7 +26,7 @@ interface AudienceAiConciergeProps {
 }
 
 export function AudienceAiConcierge({ onPassBookedSuccess }: AudienceAiConciergeProps) {
-  const { events, bookings, bookEvent, causes } = useStageStore();
+  const { events, bookings, bookEvent, causes, currentUser } = useStageStore();
   const [activeTab, setActiveTab] = useState<"recommendations" | "calendar" | "causes">("recommendations");
 
   // Booking Confirmation Modal
@@ -34,6 +34,10 @@ export function AudienceAiConcierge({ onPassBookedSuccess }: AudienceAiConcierge
   const [seatCount, setSeatCount] = useState(1);
   const [isBooking, setIsBooking] = useState(false);
   const [bookingError, setBookingError] = useState<string | null>(null);
+  const [conciergePrompt, setConciergePrompt] = useState("");
+  const [isAskingConcierge, setIsAskingConcierge] = useState(false);
+  const [conciergeReply, setConciergeReply] = useState<string | null>(null);
+  const [conciergeError, setConciergeError] = useState<string | null>(null);
 
   // Download single event calendar helper
   const handleDownloadSingleIcs = (event: PerformanceEvent) => {
@@ -79,7 +83,11 @@ export function AudienceAiConcierge({ onPassBookedSuccess }: AudienceAiConcierge
   };
 
   const handleConfirmBooking = async () => {
-    if (!confirmModalEvent) return;
+    if (!confirmModalEvent || isBooking) return;
+    if (!currentUser?.name || !currentUser?.email) {
+      setBookingError("Authenticated user profile is required to complete booking.");
+      return;
+    }
     setIsBooking(true);
     setBookingError(null);
 
@@ -87,8 +95,8 @@ export function AudienceAiConcierge({ onPassBookedSuccess }: AudienceAiConcierge
       const res = await bookEvent(
         confirmModalEvent.id,
         seatCount,
-        "Rhea Sen",
-        "rhea.sen@example.com"
+        currentUser.name,
+        currentUser.email
       );
       onPassBookedSuccess?.(res.bookingCode, confirmModalEvent.title);
       setConfirmModalEvent(null);
@@ -99,13 +107,31 @@ export function AudienceAiConcierge({ onPassBookedSuccess }: AudienceAiConcierge
     }
   };
 
-  // Curated rationale items
-  const recommendations = events.slice(0, 2).map((evt, idx) => ({
+  const handleAskConcierge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!conciergePrompt.trim() || isAskingConcierge) return;
+    setIsAskingConcierge(true);
+    setConciergeError(null);
+    try {
+      const uid = currentUser?.id || "anonymous";
+      const res = await api.executeAiCommand({
+        user_id: uid,
+        message: conciergePrompt.trim(),
+      });
+      setConciergeReply(res.final_response);
+    } catch (err: any) {
+      setConciergeError(err?.message || "Failed to query STAGE AI Concierge.");
+    } finally {
+      setIsAskingConcierge(false);
+    }
+  };
+
+  // Grounded recommendations derived from real published events
+  const recommendations = events.slice(0, 2).map((evt) => ({
     event: evt,
     matchReason:
-      idx === 0
-        ? "Curated based on your affinity for acoustic chamber strings and intimate courtyard acoustics. Features raga improvisation by Aarav Mehta."
-        : "Matches your interest in contemporary Indian theatre and waterfront heritage settings with zero amplified distortion.",
+      evt.description?.trim() ||
+      `${evt.artForm} performance at ${evt.location.venueName}, ${evt.location.city} on ${evt.date}.`,
     alreadyBooked: bookings.some((b) => b.eventId === evt.id),
   }));
 
@@ -176,6 +202,35 @@ export function AudienceAiConcierge({ onPassBookedSuccess }: AudienceAiConcierge
       {/* Tab 1: Recommendations */}
       {activeTab === "recommendations" && (
         <div className="space-y-4">
+          <form onSubmit={handleAskConcierge} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={conciergePrompt}
+              onChange={(e) => setConciergePrompt(e.target.value)}
+              placeholder="Ask STAGE AI Concierge (e.g., Find an acoustic concert in Chennai)..."
+              className="flex-1 text-xs px-3 py-2 rounded-xl border border-[#E8E5DC] bg-[#FAFAF7] text-[#191817]"
+            />
+            <button
+              type="submit"
+              disabled={isAskingConcierge || !conciergePrompt.trim()}
+              className="px-4 py-2 rounded-xl text-xs font-medium bg-[#191817] text-white hover:bg-[#C85A32] disabled:opacity-50 transition-colors shrink-0"
+            >
+              {isAskingConcierge ? "Asking AI..." : "Ask AI Concierge"}
+            </button>
+          </form>
+          {conciergeError && (
+            <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-[#991B1B] text-xs">
+              {conciergeError}
+            </div>
+          )}
+          {conciergeReply && (
+            <div className="p-3.5 rounded-xl bg-[#FAFAF7] border border-[#E8E5DC] text-xs text-[#191817] whitespace-pre-wrap">
+              <span className="text-[10px] font-mono uppercase text-[#C85A32] block mb-1">
+                STAGE AI Concierge Response
+              </span>
+              {conciergeReply}
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {recommendations.map(({ event, matchReason, alreadyBooked }) => (
               <div

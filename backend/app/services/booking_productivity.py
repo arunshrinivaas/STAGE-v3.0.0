@@ -3,6 +3,8 @@ Bridges confirmed STAGE bookings to native local applications (Calendar, Reminde
 with strict cryptographic approval tokens, single-use replay protection, and idempotency.
 """
 
+import asyncio
+import concurrent.futures
 import json
 import logging
 import urllib.parse
@@ -10,8 +12,10 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional
 from fastapi import HTTPException, status
+from sqlalchemy import text
 
 from app.database import get_db
+from app.postgres import get_session_factory
 from app.ucg.models import (
     ProductivityActionPreview,
     BookingProductivityPreviewResponse,
@@ -28,6 +32,58 @@ from app.ucg.security import (
 from app.ucg.gateway import ucg_gateway
 
 logger = logging.getLogger("booking_productivity_service")
+
+
+async def _verify_authoritative_device_ownership(user_id: str, device_id: str) -> None:
+    """Verify device ownership and active status against PostgreSQL when configured, else SQLite.
+
+    Never falls back to SQLite when PostgreSQL is configured.
+    """
+    factory = get_session_factory()
+    if factory is not None:
+        try:
+            async with factory() as pg_session:
+                row = (
+                    await pg_session.execute(
+                        text("SELECT id, user_id, is_active FROM user_devices WHERE id = :did LIMIT 1"),
+                        {"did": device_id},
+                    )
+                ).mappings().first()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authoritative device ownership repository is unavailable.",
+            ) from exc
+        if not row or row["user_id"] != user_id or not bool(row["is_active"]):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Device is unpaired, inactive/revoked, or does not belong to this user.",
+            )
+        return
+
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT id, user_id, is_active FROM user_devices WHERE id = ? LIMIT 1;",
+            (device_id,),
+        )
+        dev_row = cursor.fetchone()
+        if not dev_row or dev_row["user_id"] != user_id or not bool(dev_row["is_active"]):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Device is unpaired, inactive/revoked, or does not belong to this user.",
+            )
+
+
+def _verify_authoritative_device_ownership_sync(user_id: str, device_id: str) -> None:
+    """Synchronous bridge to _verify_authoritative_device_ownership for sync callers."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(_verify_authoritative_device_ownership(user_id, device_id))
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(asyncio.run, _verify_authoritative_device_ownership(user_id, device_id)).result()
 
 
 def parse_event_datetimes(date_str: str, time_str: str, lead_time_hours: int = 2):
@@ -115,28 +171,20 @@ def preview_booking_productivity_sync(
                 detail=f"Cannot sync booking with status '{booking['status']}'. Must be confirmed.",
             )
 
-        # 5. Resolve target device
-        target_device_id = device_id
-        if not target_device_id:
-            # Check currently connected device first
-            conn_entry = ucg_gateway.get_first_active_device_for_user(user_id)
-            if conn_entry:
-                target_device_id = conn_entry.device_id
-            else:
-                cursor.execute("""
-                    SELECT id FROM user_devices
-                    WHERE user_id = ? AND is_active = 1
-                    ORDER BY last_connected_at DESC LIMIT 1;
-                """, (user_id,))
-                dev_row = cursor.fetchone()
-                if dev_row:
-                    target_device_id = dev_row["id"]
-
+        # 5. Require explicit target device owned by authenticated user
+        target_device_id = (device_id or "").strip() if device_id else None
         if not target_device_id:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No registered device found for this account. Please pair a local device in Settings.",
+                detail="Explicit device_id is required to sync booking productivity.",
             )
+        conn_entry = ucg_gateway.get_connection(target_device_id)
+        if conn_entry is not None and conn_entry.user_id != user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Device does not belong to this account.",
+            )
+        _verify_authoritative_device_ownership_sync(user_id, target_device_id)
 
         # 6. Parse timestamps
         start_iso, end_iso, reminder_iso = parse_event_datetimes(
@@ -283,8 +331,18 @@ async def execute_booking_productivity_sync(
             detail="Header or parameter 'idempotency_key' is required for mutation.",
         )
 
-    # 1. Idempotency Check
-    cached = check_idempotency_key(idempotency_key.strip())
+    # 1. Require explicit device_id and verify persistent ownership + active/paired status BEFORE idempotency/token checks
+    target_device_id = (device_id or "").strip() if device_id else ""
+    if not target_device_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit device_id is required to execute booking productivity sync.",
+        )
+
+    await _verify_authoritative_device_ownership(user_id, target_device_id)
+
+    # 2. User-scoped Idempotency Check
+    cached = check_idempotency_key(idempotency_key.strip(), user_id=user_id)
     if cached:
         logger.info(f"Idempotency hit for key '{idempotency_key}'. Returning cached execution result.")
         cached_results = [
@@ -306,27 +364,29 @@ async def execute_booking_productivity_sync(
             message="Retrieved previously completed idempotent execution result.",
         )
 
-    # 2. Validate and atomically consume approval token
-    token_record = verify_and_consume_approval_token(approval_token, user_id=user_id)
+    # 3. Validate active UCG connection & ownership immediately before token consumption and dispatch
+    try:
+        conn_entry = ucg_gateway.resolve_explicit_device_for_user(
+            user_id=user_id,
+            device_id=target_device_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+    # 4. Validate and atomically consume approval token bound to user_id and target_device_id
+    token_record = verify_and_consume_approval_token(
+        approval_token,
+        user_id=user_id,
+        device_id=conn_entry.device_id,
+    )
     if not token_record:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid, expired, or already-consumed approval token. Please request a new preview confirmation.",
+            detail="Invalid, expired, mismatched-device, or already-consumed approval token. Please request a new preview confirmation.",
         )
-
-    target_device_id = device_id or token_record.get("device_id")
-    if not target_device_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Target device not specified in approval token.",
-        )
-
-    # 3. Connection Check
-    if not ucg_gateway.is_device_connected(target_device_id):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Device '{target_device_id}' is offline or disconnected. Ensure the STAGE daemon is running.",
-        )
+    target_device_id = conn_entry.device_id
 
     action_payload = token_record.get("action_payload", {})
     actions = action_payload.get("actions", [])

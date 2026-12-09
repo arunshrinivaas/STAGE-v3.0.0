@@ -4,7 +4,8 @@ from app.database import get_db
 from app.schemas.notification import NotificationResponse
 from app.services.auth import get_user_by_token
 
-router = APIRouter(prefix="/api/notifications", tags=["Notifications"])
+# DEPRECATED (Task 26.2): Superseded by PostgreSQL v3 `/api/v3/notifications`.
+router = APIRouter(prefix="/api/notifications", tags=["Notifications (Deprecated)"], deprecated=True)
 
 
 def _row_to_notification(r, user_read_override: Optional[bool] = None) -> NotificationResponse:

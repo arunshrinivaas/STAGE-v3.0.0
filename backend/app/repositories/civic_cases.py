@@ -17,30 +17,113 @@ CivicCaseStatus = Literal[
     "DISCOVERED",
     "ASSESSING",
     "INFORMATION_REQUIRED",
+    "NEEDS_INFORMATION",
+    "NEEDS_VERIFICATION",
     "READY_FOR_REVIEW",
     "AWAITING_APPROVAL",
+    "AWAITING_ORGANISER_APPROVAL",
     "PREPARED",
+    "APPROVED_FOR_SUBMISSION",
+    "SUBMISSION_PENDING",
     "SUBMITTED",
+    "ACKNOWLEDGED",
     "UNDER_REVIEW",
     "APPROVED",
     "REJECTED",
     "CLARIFICATION_REQUIRED",
+    "ADDITIONAL_INFORMATION_REQUIRED",
+    "EXPIRED",
     "WITHDRAWN",
+    "CANCELLED",
+    "MANUAL_ACTION_REQUIRED",
 ]
 
 VALID_CASE_TRANSITIONS: dict[str, frozenset[str]] = {
-    "DISCOVERED": frozenset({"ASSESSING", "WITHDRAWN"}),
-    "ASSESSING": frozenset({"INFORMATION_REQUIRED", "READY_FOR_REVIEW", "WITHDRAWN"}),
-    "INFORMATION_REQUIRED": frozenset({"ASSESSING", "READY_FOR_REVIEW", "WITHDRAWN"}),
-    "READY_FOR_REVIEW": frozenset({"AWAITING_APPROVAL", "PREPARED", "INFORMATION_REQUIRED", "WITHDRAWN"}),
-    "AWAITING_APPROVAL": frozenset({"PREPARED", "READY_FOR_REVIEW", "WITHDRAWN"}),
-    "PREPARED": frozenset({"AWAITING_APPROVAL", "SUBMITTED", "WITHDRAWN"}),
-    "SUBMITTED": frozenset({"UNDER_REVIEW", "CLARIFICATION_REQUIRED", "APPROVED", "REJECTED", "WITHDRAWN"}),
-    "UNDER_REVIEW": frozenset({"CLARIFICATION_REQUIRED", "APPROVED", "REJECTED", "WITHDRAWN"}),
-    "CLARIFICATION_REQUIRED": frozenset({"READY_FOR_REVIEW", "PREPARED", "SUBMITTED", "WITHDRAWN"}),
-    "APPROVED": frozenset(),
-    "REJECTED": frozenset({"READY_FOR_REVIEW", "WITHDRAWN"}),
+    "DISCOVERED": frozenset({
+        "ASSESSING", "INFORMATION_REQUIRED", "NEEDS_INFORMATION", "NEEDS_VERIFICATION",
+        "READY_FOR_REVIEW", "PREPARED", "AWAITING_APPROVAL", "AWAITING_ORGANISER_APPROVAL",
+        "MANUAL_ACTION_REQUIRED", "WITHDRAWN", "CANCELLED",
+    }),
+    "ASSESSING": frozenset({
+        "INFORMATION_REQUIRED", "NEEDS_INFORMATION", "NEEDS_VERIFICATION",
+        "READY_FOR_REVIEW", "PREPARED", "AWAITING_APPROVAL", "AWAITING_ORGANISER_APPROVAL",
+        "MANUAL_ACTION_REQUIRED", "WITHDRAWN", "CANCELLED",
+    }),
+    "INFORMATION_REQUIRED": frozenset({
+        "ASSESSING", "NEEDS_VERIFICATION", "READY_FOR_REVIEW", "PREPARED",
+        "AWAITING_APPROVAL", "AWAITING_ORGANISER_APPROVAL", "MANUAL_ACTION_REQUIRED",
+        "WITHDRAWN", "CANCELLED",
+    }),
+    "NEEDS_INFORMATION": frozenset({
+        "ASSESSING", "NEEDS_VERIFICATION", "READY_FOR_REVIEW", "PREPARED",
+        "AWAITING_APPROVAL", "AWAITING_ORGANISER_APPROVAL", "MANUAL_ACTION_REQUIRED",
+        "WITHDRAWN", "CANCELLED",
+    }),
+    "NEEDS_VERIFICATION": frozenset({
+        "ASSESSING", "INFORMATION_REQUIRED", "NEEDS_INFORMATION", "READY_FOR_REVIEW",
+        "PREPARED", "AWAITING_APPROVAL", "AWAITING_ORGANISER_APPROVAL",
+        "MANUAL_ACTION_REQUIRED", "WITHDRAWN", "CANCELLED",
+    }),
+    "READY_FOR_REVIEW": frozenset({
+        "AWAITING_APPROVAL", "AWAITING_ORGANISER_APPROVAL", "PREPARED",
+        "APPROVED_FOR_SUBMISSION", "INFORMATION_REQUIRED", "NEEDS_INFORMATION",
+        "NEEDS_VERIFICATION", "MANUAL_ACTION_REQUIRED", "WITHDRAWN", "CANCELLED",
+    }),
+    "AWAITING_APPROVAL": frozenset({
+        "PREPARED", "APPROVED_FOR_SUBMISSION", "READY_FOR_REVIEW",
+        "MANUAL_ACTION_REQUIRED", "WITHDRAWN", "CANCELLED",
+    }),
+    "AWAITING_ORGANISER_APPROVAL": frozenset({
+        "PREPARED", "APPROVED_FOR_SUBMISSION", "READY_FOR_REVIEW",
+        "NEEDS_INFORMATION", "MANUAL_ACTION_REQUIRED", "WITHDRAWN", "CANCELLED",
+    }),
+    "PREPARED": frozenset({
+        "AWAITING_APPROVAL", "AWAITING_ORGANISER_APPROVAL", "APPROVED_FOR_SUBMISSION",
+        "SUBMITTED", "SUBMISSION_PENDING", "MANUAL_ACTION_REQUIRED",
+        "NEEDS_INFORMATION", "WITHDRAWN", "CANCELLED",
+    }),
+    "APPROVED_FOR_SUBMISSION": frozenset({
+        "SUBMISSION_PENDING", "SUBMITTED", "MANUAL_ACTION_REQUIRED",
+        "AWAITING_ORGANISER_APPROVAL", "WITHDRAWN", "CANCELLED",
+    }),
+    "SUBMISSION_PENDING": frozenset({
+        "SUBMITTED", "ACKNOWLEDGED", "MANUAL_ACTION_REQUIRED",
+        "ADDITIONAL_INFORMATION_REQUIRED", "REJECTED", "WITHDRAWN", "CANCELLED",
+    }),
+    "MANUAL_ACTION_REQUIRED": frozenset({
+        "ASSESSING", "NEEDS_INFORMATION", "NEEDS_VERIFICATION", "READY_FOR_REVIEW",
+        "PREPARED", "AWAITING_ORGANISER_APPROVAL", "APPROVED_FOR_SUBMISSION",
+        "SUBMISSION_PENDING", "SUBMITTED", "ACKNOWLEDGED", "WITHDRAWN", "CANCELLED",
+    }),
+    "SUBMITTED": frozenset({
+        "UNDER_REVIEW", "ACKNOWLEDGED", "CLARIFICATION_REQUIRED",
+        "ADDITIONAL_INFORMATION_REQUIRED", "APPROVED", "REJECTED", "EXPIRED",
+        "WITHDRAWN", "CANCELLED",
+    }),
+    "ACKNOWLEDGED": frozenset({
+        "UNDER_REVIEW", "CLARIFICATION_REQUIRED", "ADDITIONAL_INFORMATION_REQUIRED",
+        "APPROVED", "REJECTED", "EXPIRED", "WITHDRAWN", "CANCELLED",
+    }),
+    "UNDER_REVIEW": frozenset({
+        "CLARIFICATION_REQUIRED", "ADDITIONAL_INFORMATION_REQUIRED",
+        "APPROVED", "REJECTED", "EXPIRED", "WITHDRAWN", "CANCELLED",
+    }),
+    "CLARIFICATION_REQUIRED": frozenset({
+        "READY_FOR_REVIEW", "PREPARED", "APPROVED_FOR_SUBMISSION",
+        "SUBMITTED", "SUBMISSION_PENDING", "MANUAL_ACTION_REQUIRED",
+        "WITHDRAWN", "CANCELLED",
+    }),
+    "ADDITIONAL_INFORMATION_REQUIRED": frozenset({
+        "NEEDS_INFORMATION", "READY_FOR_REVIEW", "PREPARED",
+        "AWAITING_ORGANISER_APPROVAL", "APPROVED_FOR_SUBMISSION",
+        "SUBMITTED", "SUBMISSION_PENDING", "MANUAL_ACTION_REQUIRED",
+        "WITHDRAWN", "CANCELLED",
+    }),
+    "APPROVED": frozenset({"EXPIRED"}),
+    "REJECTED": frozenset({"READY_FOR_REVIEW", "ASSESSING", "WITHDRAWN", "CANCELLED"}),
+    "EXPIRED": frozenset({"ASSESSING", "READY_FOR_REVIEW", "PREPARED", "WITHDRAWN", "CANCELLED"}),
     "WITHDRAWN": frozenset(),
+    "CANCELLED": frozenset(),
 }
 
 
@@ -80,21 +163,30 @@ class CivicPermissionCaseRecord(BaseModel):
     required_documents_json: list[dict[str, Any]] = Field(default_factory=list)
     missing_information_json: list[str] = Field(default_factory=list)
     approval_evidence_json: dict[str, Any] = Field(default_factory=dict)
+    authority_id: str | None = None
+    submission_channel: str | None = None
+    submission_reference: str | None = None
+    application_data_json: dict[str, Any] = Field(default_factory=dict)
+    deadlines_json: dict[str, Any] = Field(default_factory=dict)
+    correspondence_refs_json: list[dict[str, Any]] = Field(default_factory=list)
+    document_ids_json: list[str] = Field(default_factory=list)
+    assessment_inputs_json: dict[str, Any] = Field(default_factory=dict)
+    last_status_note: str | None = None
     idempotency_key: str | None = None
     created_at: datetime
     updated_at: datetime
 
-    @field_validator("requirements_json", "required_documents_json", mode="before")
+    @field_validator("requirements_json", "required_documents_json", "correspondence_refs_json", mode="before")
     @classmethod
     def _v_list_dicts(cls, v: Any) -> list[dict[str, Any]]:
         return [x for x in _coerce_list(v) if isinstance(x, dict)]
 
-    @field_validator("missing_information_json", mode="before")
+    @field_validator("missing_information_json", "document_ids_json", mode="before")
     @classmethod
     def _v_list_str(cls, v: Any) -> list[str]:
         return [str(x) for x in _coerce_list(v)]
 
-    @field_validator("approval_evidence_json", mode="before")
+    @field_validator("approval_evidence_json", "application_data_json", "deadlines_json", "assessment_inputs_json", mode="before")
     @classmethod
     def _v_dict(cls, v: Any) -> dict[str, Any]:
         return _coerce_dict(v)
@@ -124,7 +216,10 @@ _CASE_COLS = """
     id, user_id, event_id, task_id, schedule_id, title, city, jurisdiction,
     authority_name, authority_email, permission_type, status,
     requirements_json, required_documents_json, missing_information_json,
-    approval_evidence_json, idempotency_key, created_at, updated_at
+    approval_evidence_json, authority_id, submission_channel, submission_reference,
+    application_data_json, deadlines_json, correspondence_refs_json,
+    document_ids_json, assessment_inputs_json, last_status_note,
+    idempotency_key, created_at, updated_at
 """
 _ACT_COLS = """
     id, case_id, user_id, actor_id, event_type, previous_status,
@@ -165,6 +260,15 @@ class CivicCasesRepository(BaseAsyncRepository):
         requirements_json: list[dict[str, Any]] | None = None,
         required_documents_json: list[dict[str, Any]] | None = None,
         missing_information_json: list[str] | None = None,
+        authority_id: str | None = None,
+        submission_channel: str | None = None,
+        submission_reference: str | None = None,
+        application_data_json: dict[str, Any] | None = None,
+        deadlines_json: dict[str, Any] | None = None,
+        correspondence_refs_json: list[dict[str, Any]] | None = None,
+        document_ids_json: list[str] | None = None,
+        assessment_inputs_json: dict[str, Any] | None = None,
+        last_status_note: str | None = None,
         idempotency_key: str | None = None,
     ) -> CivicPermissionCaseRecord:
         if idempotency_key:
@@ -183,12 +287,18 @@ class CivicCasesRepository(BaseAsyncRepository):
                         id, user_id, event_id, task_id, schedule_id, title, city,
                         jurisdiction, authority_name, authority_email, permission_type, status,
                         requirements_json, required_documents_json, missing_information_json,
+                        authority_id, submission_channel, submission_reference,
+                        application_data_json, deadlines_json, correspondence_refs_json,
+                        document_ids_json, assessment_inputs_json, last_status_note,
                         idempotency_key
                     )
                     VALUES (
                         :id, :uid, :eid, :tid, :sid, :title, :city,
                         :juris, :aname, :aemail, :ptype, :status,
                         CAST(:reqs AS jsonb), CAST(:docs AS jsonb), CAST(:missing AS jsonb),
+                        :aid, :schannel, :sref,
+                        CAST(:appdata AS jsonb), CAST(:deadlines AS jsonb), CAST(:corr AS jsonb),
+                        CAST(:docids AS jsonb), CAST(:ainputs AS jsonb), :snote,
                         :idem
                     )
                     RETURNING {_CASE_COLS}
@@ -210,6 +320,15 @@ class CivicCasesRepository(BaseAsyncRepository):
                     "reqs": json.dumps(requirements_json or [], default=str),
                     "docs": json.dumps(required_documents_json or [], default=str),
                     "missing": json.dumps(missing_information_json or [], default=str),
+                    "aid": authority_id,
+                    "schannel": submission_channel,
+                    "sref": submission_reference,
+                    "appdata": json.dumps(application_data_json or {}, default=str),
+                    "deadlines": json.dumps(deadlines_json or {}, default=str),
+                    "corr": json.dumps(correspondence_refs_json or [], default=str),
+                    "docids": json.dumps(document_ids_json or [], default=str),
+                    "ainputs": json.dumps(assessment_inputs_json or {}, default=str),
+                    "snote": last_status_note,
                     "idem": idempotency_key,
                 },
                 operation="civic_cases.create_case",
@@ -260,6 +379,9 @@ class CivicCasesRepository(BaseAsyncRepository):
         case_id: str,
         new_status: CivicCaseStatus,
         approval_evidence_json: dict[str, Any] | None = None,
+        last_status_note: str | None = None,
+        submission_channel: str | None = None,
+        submission_reference: str | None = None,
     ) -> CivicPermissionCaseRecord:
         current = await self.get_case(case_id)
         if current is None:
@@ -273,6 +395,9 @@ class CivicCasesRepository(BaseAsyncRepository):
                 UPDATE civic_permission_cases
                 SET status = :new_status,
                     approval_evidence_json = COALESCE(CAST(:ev AS jsonb), approval_evidence_json),
+                    last_status_note = COALESCE(CAST(:snote AS text), last_status_note),
+                    submission_channel = COALESCE(CAST(:schannel AS text), submission_channel),
+                    submission_reference = COALESCE(CAST(:sref AS text), submission_reference),
                     updated_at = NOW()
                 WHERE id = :cid
                 RETURNING {_CASE_COLS}
@@ -282,6 +407,9 @@ class CivicCasesRepository(BaseAsyncRepository):
                 "cid": case_id,
                 "new_status": new_status,
                 "ev": json.dumps(approval_evidence_json, default=str) if approval_evidence_json is not None else None,
+                "snote": last_status_note,
+                "schannel": submission_channel,
+                "sref": submission_reference,
             },
             operation="civic_cases.transition_case",
         )
@@ -298,6 +426,15 @@ class CivicCasesRepository(BaseAsyncRepository):
         required_documents_json: list[dict[str, Any]] | None = None,
         missing_information_json: list[str] | None = None,
         schedule_id: str | None = None,
+        authority_id: str | None = None,
+        submission_channel: str | None = None,
+        submission_reference: str | None = None,
+        application_data_json: dict[str, Any] | None = None,
+        deadlines_json: dict[str, Any] | None = None,
+        correspondence_refs_json: list[dict[str, Any]] | None = None,
+        document_ids_json: list[str] | None = None,
+        assessment_inputs_json: dict[str, Any] | None = None,
+        last_status_note: str | None = None,
     ) -> CivicPermissionCaseRecord:
         row = await self._fetch_one_mapping(
             text(
@@ -310,6 +447,15 @@ class CivicCasesRepository(BaseAsyncRepository):
                     required_documents_json = COALESCE(CAST(:docs AS jsonb), required_documents_json),
                     missing_information_json = COALESCE(CAST(:missing AS jsonb), missing_information_json),
                     schedule_id = COALESCE(CAST(:sid AS text), schedule_id),
+                    authority_id = COALESCE(CAST(:aid AS text), authority_id),
+                    submission_channel = COALESCE(CAST(:schannel AS text), submission_channel),
+                    submission_reference = COALESCE(CAST(:sref AS text), submission_reference),
+                    application_data_json = COALESCE(CAST(:appdata AS jsonb), application_data_json),
+                    deadlines_json = COALESCE(CAST(:deadlines AS jsonb), deadlines_json),
+                    correspondence_refs_json = COALESCE(CAST(:corr AS jsonb), correspondence_refs_json),
+                    document_ids_json = COALESCE(CAST(:docids AS jsonb), document_ids_json),
+                    assessment_inputs_json = COALESCE(CAST(:ainputs AS jsonb), assessment_inputs_json),
+                    last_status_note = COALESCE(CAST(:snote AS text), last_status_note),
                     updated_at = NOW()
                 WHERE id = :cid
                 RETURNING {_CASE_COLS}
@@ -324,6 +470,15 @@ class CivicCasesRepository(BaseAsyncRepository):
                 "docs": json.dumps(required_documents_json, default=str) if required_documents_json is not None else None,
                 "missing": json.dumps(missing_information_json, default=str) if missing_information_json is not None else None,
                 "sid": schedule_id,
+                "aid": authority_id,
+                "schannel": submission_channel,
+                "sref": submission_reference,
+                "appdata": json.dumps(application_data_json, default=str) if application_data_json is not None else None,
+                "deadlines": json.dumps(deadlines_json, default=str) if deadlines_json is not None else None,
+                "corr": json.dumps(correspondence_refs_json, default=str) if correspondence_refs_json is not None else None,
+                "docids": json.dumps(document_ids_json, default=str) if document_ids_json is not None else None,
+                "ainputs": json.dumps(assessment_inputs_json, default=str) if assessment_inputs_json is not None else None,
+                "snote": last_status_note,
             },
             operation="civic_cases.update_case_data",
         )

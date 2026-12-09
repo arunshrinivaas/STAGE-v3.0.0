@@ -21,15 +21,28 @@ import uuid
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.civic_assist.pg_tools import CIVIC_ASSIST_PG_TOOLS
 from app.agents.civic_assist.rag import retrieve_civic_guidance_rag
 from app.agents.civic_assist.tools import (
     classify_venue,
     draft_permission_letter,
     generate_permission_checklist,
 )
+from app.agents.communications.pg_tools import COMMUNICATIONS_PG_TOOLS
+from app.agents.impact_flow.pg_tools import IMPACT_FLOW_PG_TOOLS
+from app.agents.local_operator.pg_tools import LOCAL_OPERATOR_PG_TOOLS
 from app.agents.orchestrator import create_stage_orchestrator
+from app.agents.performer_ops.pg_tools import PERFORMER_OPS_PG_TOOLS
+from app.agents.pg_tools_base import (
+    SpecialistToolSpec,
+    TrustedToolContext,
+    compute_approval_payload_digest,
+    execute_specialist_tool,
+)
+from app.agents.provider_ops.pg_tools import PROVIDER_OPS_PG_TOOLS
+from app.agents.stage_match.pg_tools import STAGE_MATCH_PG_TOOLS
 from app.services.pg_financial_workflow import PostgresFinancialWorkflowService
-from app.config import settings
+from app.config import is_valid_gemini_api_key, settings
 from app.postgres import get_session_factory
 from app.repositories.agentic import (
     AgenticApprovalRecord,
@@ -37,8 +50,10 @@ from app.repositories.agentic import (
     AgenticRepository,
     AgenticStepRecord,
     AgenticTaskRecord,
+    LeaseLostError,
 )
 from app.repositories.causes import CausesRepository
+from app.repositories.delegations import PrincipalDelegationRepository
 from app.repositories.notifications import NotificationRepository
 from app.repositories.outbox import OutboxRepository
 from app.repositories.performer_profiles import PerformerProfilesRepository
@@ -52,13 +67,27 @@ from app.schemas.agentic_execution import (
 )
 from app.services.pg_agentic_policy import PolicyEngineService
 from app.services.pg_comms_engine import AutonomousCommsService, EmailProviderProtocol
+from app.services.pg_delegation_service import DelegationService
 from app.services.pg_scheduling_engine import AutonomousSchedulingService, UcgDispatcher
 
 logger = logging.getLogger("stage.agentic")
 
 _KNOWN_CITIES = ("chennai", "bengaluru", "bangalore", "kolkata", "mumbai", "delhi", "hyderabad", "pune")
 
-_ALLOWED_TOOLS = frozenset(
+_SPECIALIST_TOOL_REGISTRY: Dict[str, SpecialistToolSpec] = {
+    spec.metadata.tool_name: spec
+    for spec in (
+        *STAGE_MATCH_PG_TOOLS,
+        *CIVIC_ASSIST_PG_TOOLS,
+        *IMPACT_FLOW_PG_TOOLS,
+        *LOCAL_OPERATOR_PG_TOOLS,
+        *COMMUNICATIONS_PG_TOOLS,
+        *PROVIDER_OPS_PG_TOOLS,
+        *PERFORMER_OPS_PG_TOOLS,
+    )
+}
+
+_LEGACY_ORCHESTRATOR_TOOLS = frozenset(
     {
         "pg_discover_performers_and_venues",
         "civic_research_and_checklist",
@@ -72,9 +101,29 @@ _ALLOWED_TOOLS = frozenset(
         "draft_outreach_and_submissions",
     }
 )
+_ALLOWED_TOOLS = frozenset(_LEGACY_ORCHESTRATOR_TOOLS | set(_SPECIALIST_TOOL_REGISTRY.keys()))
 _ALLOWED_AGENTS = frozenset(
-    {"stage_orchestrator", "stage_match", "civic_assist", "impact_flow", "local_operator", "communications"}
+    {
+        "stage_orchestrator",
+        "stage_match",
+        "civic_assist",
+        "impact_flow",
+        "local_operator",
+        "communications",
+        "stage_provider_ops",
+        "performer_ops",
+    }
 )
+_SPECIALIST_ALLOWED_ROLES: Dict[str, frozenset[str]] = {
+    "stage_orchestrator": frozenset({"organiser", "provider", "performer", "audience", "admin"}),
+    "stage_match": frozenset({"organiser", "provider", "admin"}),
+    "civic_assist": frozenset({"organiser", "admin"}),
+    "impact_flow": frozenset({"organiser", "provider", "admin"}),
+    "local_operator": frozenset({"organiser", "admin"}),
+    "communications": frozenset({"organiser", "admin"}),
+    "stage_provider_ops": frozenset({"provider", "organiser", "admin"}),
+    "performer_ops": frozenset({"performer", "admin"}),
+}
 _ALLOWED_CATEGORIES = frozenset(
     {
         "discovery_read",
@@ -198,6 +247,7 @@ class AgenticOrchestratorService:
         planned_specs, resolved_mode, adk_trace = await self._plan_with_adk_orchestrator(
             task=task,
             user_id=current_user.id,
+            user_role=current_user.role,
             objective=clean_obj,
             instructions=clean_inst or "",
         )
@@ -221,6 +271,32 @@ class AgenticOrchestratorService:
                 objective_text=clean_obj,
                 instructions_text=clean_inst or "",
             )
+            tool_spec = _SPECIALIST_TOOL_REGISTRY.get(spec["tool_name"])
+            spec_requires_approval = bool(tool_spec and tool_spec.metadata.requires_approval)
+            delegation_id = spec.get("delegation_id")
+            if delegation_id:
+                step_payload = spec.get("input_payload") or {}
+                res_id = (
+                    step_payload.get("event_id")
+                    or step_payload.get("venue_id")
+                    or (task.context_json or {}).get("event_id")
+                    or (task.context_json or {}).get("venue_id")
+                )
+                try:
+                    await DelegationService(self.session).validate_and_resolve_delegation(
+                        delegation_id=str(delegation_id),
+                        requesting_user=current_user,
+                        specialist_agent=spec["specialist_agent"],
+                        tool_name=spec["tool_name"],
+                        resource_id=str(res_id) if res_id else None,
+                    )
+                except PermissionError as exc:
+                    raise HTTPException(status_code=403, detail=str(exc)) from exc
+            elif current_user.role not in _SPECIALIST_ALLOWED_ROLES.get(spec["specialist_agent"], frozenset()):
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Role '{current_user.role}' is not authorized for specialist '{spec['specialist_agent']}'.",
+                )
             step = await self.repo.create_step(
                 task_id=task.id,
                 step_order=idx,
@@ -230,8 +306,9 @@ class AgenticOrchestratorService:
                 action_category=spec["action_category"],
                 tool_name=spec["tool_name"],
                 depends_on_step_ids=dep_ids,
+                delegation_id=str(delegation_id) if delegation_id else None,
                 status="READY" if not dep_ids else "PENDING",
-                requires_approval=decision.requires_approval or not decision.allowed,
+                requires_approval=decision.requires_approval or not decision.allowed or spec_requires_approval,
                 input_payload=spec.get("input_payload", {}),
             )
             step_ids_by_key[spec["key"]] = step.id
@@ -445,10 +522,13 @@ class AgenticOrchestratorService:
         user_id: str,
         objective: str,
         instructions: str,
+        user_role: Optional[str] = None,
     ) -> tuple[List[Dict[str, Any]], str, List[Dict[str, Any]]]:
         """Use Google ADK Runner + stage_orchestrator when live credentials or test runner exist."""
         adk_trace: List[Dict[str, Any]] = []
-        has_live_key = bool(settings.gemini_api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+        has_live_key = is_valid_gemini_api_key(
+            settings.gemini_api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        )
 
         if not has_live_key and self._adk_runner_factory is None:
             adk_trace.append(
@@ -469,9 +549,31 @@ class AgenticOrchestratorService:
             if self._adk_runner_factory is not None:
                 runner, session_service, app_name = self._adk_runner_factory()
             else:
+                from app.agents.pg_tools_base import TrustedToolContext
+
                 app_name = "stage_agentic_core"
                 session_service = InMemorySessionService()
-                orchestrator = create_stage_orchestrator(mcp_toolset=None)
+                user_rec = await UserRepository(self.session).get_by_id(user_id)
+
+                def _task_ctx_provider() -> TrustedToolContext:
+                    if user_rec is None:
+                        raise PermissionError(f"Authenticated user '{user_id}' not found for ADK tool execution.")
+                    return TrustedToolContext(
+                        session=self.session,
+                        current_user=user_rec,
+                        task_id=task.id,
+                        plan_id=task.id,
+                        delegation_id=None,
+                        approval_reference=None,
+                        authorization_scope=(),
+                        planning_only=True,
+                    )
+
+                orchestrator = create_stage_orchestrator(
+                    mcp_toolset=None,
+                    ctx_provider=_task_ctx_provider,
+                    planning_only=True,
+                )
                 runner = Runner(
                     agent=orchestrator,
                     app_name=app_name,
@@ -488,7 +590,8 @@ class AgenticOrchestratorService:
 
             planning_prompt = (
                 "You are STAGE Orchestrator. Coordinate specialist agents "
-                "(stage_match, civic_assist, impact_flow, local_operator, communications) to decompose this objective "
+                "(stage_match, civic_assist, impact_flow, local_operator, communications, "
+                "stage_provider_ops, performer_ops) to decompose this objective "
                 "into a JSON array of steps. Allowed tool_name values: "
                 + ", ".join(sorted(_ALLOWED_TOOLS))
                 + ". Allowed action_category values: "
@@ -546,7 +649,11 @@ class AgenticOrchestratorService:
                             if ptxt:
                                 text_chunks.append(ptxt)
 
-            parsed = self._parse_adk_plan_json("\n".join(text_chunks), objective=objective)
+            parsed = self._parse_adk_plan_json(
+                "\n".join(text_chunks),
+                objective=objective,
+                user_role=user_role,
+            )
             if parsed:
                 adk_trace.append(
                     {
@@ -578,7 +685,13 @@ class AgenticOrchestratorService:
 
         return self._decompose_objective(objective, instructions), "deterministic_adk_tools", adk_trace
 
-    def _parse_adk_plan_json(self, raw_text: str, *, objective: str) -> List[Dict[str, Any]]:
+    def _parse_adk_plan_json(
+        self,
+        raw_text: str,
+        *,
+        objective: str,
+        user_role: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
         cleaned = (raw_text or "").strip()
         if not cleaned:
             return []
@@ -602,17 +715,36 @@ class AgenticOrchestratorService:
             if not isinstance(item, dict):
                 continue
             tool = str(item.get("tool_name") or "").strip()
-            agent = str(item.get("specialist_agent") or "stage_orchestrator").strip()
+            agent = str(item.get("specialist_agent") or "").strip()
             cat = str(item.get("action_category") or "discovery_read").strip()
+            delegation_id_raw = item.get("delegation_id")
+            delegation_id = str(delegation_id_raw).strip() if delegation_id_raw else None
             if tool not in _ALLOWED_TOOLS:
                 continue
             if agent not in _ALLOWED_AGENTS:
-                agent = "stage_orchestrator"
+                # Reject unregistered specialist names instead of silently rewriting them
+                continue
+            if not delegation_id and user_role is not None and user_role not in _SPECIALIST_ALLOWED_ROLES.get(agent, frozenset()):
+                continue
+            spec = _SPECIALIST_TOOL_REGISTRY.get(tool)
+            if spec is not None and spec.metadata.specialist_owner != agent:
+                continue
             if cat not in _ALLOWED_CATEGORIES:
                 cat = "discovery_read"
             payload = item.get("input_payload")
             if not isinstance(payload, dict):
                 payload = {"city": target_city}
+            else:
+                # Strip any untrusted identity fields supplied by planner JSON
+                for forbidden_key in (
+                    "requesting_user_id",
+                    "executing_user_id",
+                    "current_user",
+                    "actor_role",
+                    "is_admin",
+                    "user_id",
+                ):
+                    payload.pop(forbidden_key, None)
             deps = item.get("depends_on_keys")
             if not isinstance(deps, list):
                 deps = []
@@ -624,6 +756,7 @@ class AgenticOrchestratorService:
                     "specialist_agent": agent,
                     "action_category": cat,
                     "tool_name": tool,
+                    "delegation_id": delegation_id,
                     "depends_on_keys": [str(d) for d in deps],
                     "input_payload": payload,
                 }
@@ -642,6 +775,8 @@ class AgenticOrchestratorService:
         worker_id: Optional[str] = None,
         lease_seconds: int = 45,
     ) -> AgenticTaskRecord:
+        prev_fenced = getattr(self.repo, "_fenced_worker_id", None)
+        self.repo._fenced_worker_id = worker_id
         try:
             return await self._run_task_cycle_inner(
                 task_id=task_id,
@@ -650,6 +785,7 @@ class AgenticOrchestratorService:
                 lease_seconds=lease_seconds,
             )
         finally:
+            self.repo._fenced_worker_id = prev_fenced
             if worker_id:
                 try:
                     await self.repo.release_lease(task_id=task_id, worker_id=worker_id)
@@ -732,9 +868,21 @@ class AgenticOrchestratorService:
                 return task  # type: ignore[return-value]
 
             if worker_id:
-                renewed = await self.repo.renew_lease(
-                    task_id=task.id, worker_id=worker_id, lease_seconds=lease_seconds
-                )
+                renewed = False
+                factory = get_session_factory()
+                if factory is not None:
+                    try:
+                        async with factory() as hb_session:
+                            renewed = await AgenticRepository(hb_session).renew_lease(
+                                task_id=task.id, worker_id=worker_id, lease_seconds=lease_seconds
+                            )
+                            await hb_session.commit()
+                    except Exception:
+                        renewed = False
+                else:
+                    renewed = await self.repo.renew_lease(
+                        task_id=task.id, worker_id=worker_id, lease_seconds=lease_seconds
+                    )
                 if not renewed:
                     logger.warning("Worker '%s' lost lease on task '%s'; aborting cycle.", worker_id, task.id)
                     return task
@@ -875,12 +1023,50 @@ class AgenticOrchestratorService:
                 objective_text=task.objective,
                 instructions_text=task.instructions or "",
             )
+            effective_allowed = bool(decision.allowed)
+            effective_requires_approval = bool(decision.requires_approval)
+            effective_reason = decision.reason
+            effective_policy_id = decision.policy_id
+            if step.delegation_id:
+                dlg_record = await PrincipalDelegationRepository(self.session).get_delegation(step.delegation_id)
+                if dlg_record is not None:
+                    target_decision = await self.policy.evaluate_action(
+                        user_id=dlg_record.target_user_id,
+                        action_category=step.action_category,
+                        objective_text=task.objective,
+                        instructions_text=task.instructions or "",
+                    )
+                    if not target_decision.allowed:
+                        effective_allowed = False
+                        effective_reason = target_decision.reason
+                        effective_policy_id = target_decision.policy_id
+                    if target_decision.requires_approval:
+                        effective_requires_approval = True
 
-            # Check if an approval already exists for this step
-            existing_approvals = await self.repo.list_approvals_for_user(
-                user_id=task.user_id, task_id=task.id
-            )
-            step_approval = next((a for a in existing_approvals if a.step_id == step.id), None)
+            # Check if an approval already exists for this step (regardless of whether
+            # it belongs to task.user_id or a delegated target_user_id)
+            step_approval = await self.repo.get_step_approval(task_id=task.id, step_id=step.id)
+            if step_approval is not None and (
+                (step_approval.proposed_payload or {}).get("_consumed") is True
+                or (
+                    step_approval.expires_at is not None
+                    and step_approval.expires_at <= datetime.now(timezone.utc)
+                )
+            ):
+                if (
+                    step_approval.expires_at is not None
+                    and step_approval.expires_at <= datetime.now(timezone.utc)
+                ):
+                    await self.repo.append_audit_log(
+                        task_id=task.id,
+                        step_id=step.id,
+                        approval_id=step_approval.id,
+                        actor_id="policy_engine",
+                        actor_type="policy_engine",
+                        event_type="approval.expired",
+                        message=f"Approval '{step_approval.id}' expired at {step_approval.expires_at.isoformat()}.",
+                    )
+                step_approval = None
 
             if step_approval is not None and step_approval.status == "REJECTED":
                 await self.repo.update_step(
@@ -890,41 +1076,51 @@ class AgenticOrchestratorService:
                 )
                 continue
 
-            if not decision.allowed:
+            if not effective_allowed:
                 await self.repo.update_step(
                     step_id=step.id,
                     status="CANCELLED",
-                    error_message=decision.reason,
+                    error_message=effective_reason,
                 )
                 await self.repo.append_audit_log(
                     task_id=task.id,
                     step_id=step.id,
-                    policy_id=decision.policy_id,
+                    policy_id=effective_policy_id,
                     actor_id="policy_engine",
                     actor_type="policy_engine",
                     event_type="step.denied",
                     previous_status="READY",
                     new_status="CANCELLED",
-                    message=decision.reason,
+                    message=effective_reason,
                 )
                 continue
 
-            if decision.requires_approval and (step_approval is None or step_approval.status != "APPROVED"):
+            if (effective_requires_approval or step.requires_approval) and (step_approval is None or step_approval.status != "APPROVED"):
                 if step_approval is None:
+                    approval_user_id = task.user_id
+                    if step.delegation_id:
+                        dlg = await PrincipalDelegationRepository(self.session).get_delegation(step.delegation_id)
+                        if dlg is not None:
+                            approval_user_id = dlg.target_user_id
                     approval = await self.repo.create_approval(
                         task_id=task.id,
                         step_id=step.id,
-                        user_id=task.user_id,
+                        user_id=approval_user_id,
                         action_category=step.action_category,
                         specialist_agent=step.specialist_agent,
                         title=step.title,
-                        reason=decision.reason,
+                        reason=effective_reason,
                         consequence=(
                             "Approving prepares/releases external communication or submission drafts "
                             "for this step. Rejecting skips external outreach while preserving "
                             "completed research, checklists, and reminders."
                         ),
-                        proposed_payload=step.input_payload,
+                        proposed_payload={
+                            **(step.input_payload or {}),
+                            "_bound_tool": step.tool_name,
+                            "_bound_agent": step.specialist_agent,
+                            "_bound_delegation_id": step.delegation_id,
+                        },
                     )
                     await self.repo.update_step(
                         step_id=step.id,
@@ -935,19 +1131,24 @@ class AgenticOrchestratorService:
                         task_id=task.id,
                         step_id=step.id,
                         approval_id=approval.id,
-                        policy_id=decision.policy_id,
+                        policy_id=effective_policy_id,
                         actor_id="policy_engine",
                         actor_type="policy_engine",
                         event_type="approval.requested",
                         previous_status="READY",
                         new_status="AWAITING_APPROVAL",
-                        message=f"Approval requested for '{step.title}': {decision.reason}",
+                        message=f"Approval requested for '{step.title}': {effective_reason}",
+                        metadata_json={
+                            "approval_authority_user_id": approval_user_id,
+                            "delegation_id": step.delegation_id,
+                            "bound_tool": step.tool_name,
+                        },
                     )
                     await self.notifications_repo.create_notification(
                         role="organiser",
-                        recipient_id=task.user_id,
+                        recipient_id=approval_user_id,
                         title=f"Approval Required: {step.title}",
-                        message=decision.reason,
+                        message=effective_reason,
                         notif_type="alert",
                         source_entity_id=approval.id,
                         source_entity_type="agentic_approval",
@@ -1188,8 +1389,139 @@ class AgenticOrchestratorService:
     ) -> Dict[str, Any]:
         if upstream_context is None:
             upstream_context = await self._build_step_execution_context(task=task, step=step)
+        if step.specialist_agent not in _ALLOWED_AGENTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unregistered specialist agent '{step.specialist_agent}'.",
+            )
+        requesting_user = await UserRepository(self.session).get_by_id(task.user_id)
+        if requesting_user is None:
+            raise PermissionError(f"Authenticated user '{task.user_id}' not found for specialist dispatch.")
+
         tool = step.tool_name
         city = upstream_context.city
+
+        delegation_id = getattr(step, "delegation_id", None)
+        executing_user = requesting_user
+        target_user_id: Optional[str] = None
+        auth_scope: tuple[str, ...] = ()
+
+        if delegation_id:
+            step_payload = step.input_payload or {}
+            res_id = (
+                step_payload.get("event_id")
+                or step_payload.get("venue_id")
+                or (task.context_json or {}).get("event_id")
+                or (task.context_json or {}).get("venue_id")
+            )
+            dlg, target_user = await DelegationService(self.session).validate_and_resolve_delegation(
+                delegation_id=delegation_id,
+                requesting_user=requesting_user,
+                specialist_agent=step.specialist_agent,
+                tool_name=tool,
+                resource_id=str(res_id) if res_id else None,
+            )
+            executing_user = target_user
+            target_user_id = target_user.id
+            auth_scope = tuple(dlg.permitted_actions_json)
+        else:
+            allowed_roles = _SPECIALIST_ALLOWED_ROLES.get(step.specialist_agent, frozenset())
+            if requesting_user.role not in allowed_roles:
+                raise PermissionError(
+                    f"Role '{requesting_user.role}' is not authorized to invoke specialist '{step.specialist_agent}'."
+                )
+
+        if delegation_id and tool not in set(auth_scope):
+            raise PermissionError(
+                f"Forbidden: Tool '{tool}' is outside delegation '{delegation_id}' scope."
+            )
+
+        # Verify approval binding if an approval record exists for this step
+        approval_ref: Optional[str] = None
+        if hasattr(self.repo, "get_step_approval"):
+            approval_lookup_uid = target_user_id or task.user_id
+            matched_appr = await self.repo.get_step_approval(task_id=task.id, step_id=step.id)
+            if matched_appr is not None and matched_appr.status == "APPROVED":
+                if matched_appr.user_id != approval_lookup_uid:
+                    raise PermissionError("Approved action principal mismatch.")
+                if (
+                    matched_appr.expires_at is not None
+                    and matched_appr.expires_at <= datetime.now(timezone.utc)
+                ):
+                    raise PermissionError("Approval has expired.")
+                if (matched_appr.proposed_payload or {}).get("_consumed") is True:
+                    raise PermissionError("Approval has already been consumed.")
+                if matched_appr.payload_digest:
+                    actual_digest = compute_approval_payload_digest(dict(step.input_payload or {}))
+                    if matched_appr.payload_digest != actual_digest:
+                        raise PermissionError("Approved action payload tampered: digest mismatch.")
+                bound_tool = (matched_appr.proposed_payload or {}).get("_bound_tool")
+                bound_agent = (matched_appr.proposed_payload or {}).get("_bound_agent")
+                bound_dlg = (matched_appr.proposed_payload or {}).get("_bound_delegation_id")
+                if bound_tool and bound_tool != tool:
+                    raise PermissionError("Approved action scope tampered: tool_name mismatch.")
+                if bound_agent and bound_agent != step.specialist_agent:
+                    raise PermissionError("Approved action scope tampered: specialist_agent mismatch.")
+                if bound_dlg is not None and bound_dlg != delegation_id:
+                    raise PermissionError("Approved action scope tampered: delegation_id mismatch.")
+                approval_ref = matched_appr.id
+
+        if getattr(step, "requires_approval", False) and not approval_ref:
+            raise PermissionError(
+                f"Forbidden: Step '{step.id}' ({tool}) requires an APPROVED persisted approval."
+            )
+
+        await self.repo.append_audit_log(
+            task_id=task.id,
+            step_id=step.id,
+            approval_id=approval_ref,
+            actor_id=executing_user.id,
+            actor_type="principal",
+            event_type="step.principal_authorized",
+            message=f"Authorized {step.specialist_agent}.{tool} for executing principal {executing_user.id}.",
+            metadata_json={
+                "requesting_user_id": requesting_user.id,
+                "executing_user_id": executing_user.id,
+                "target_user_id": target_user_id,
+                "specialist_agent": step.specialist_agent,
+                "tool_name": tool,
+                "delegation_id": delegation_id,
+                "approval_reference": approval_ref,
+                "authorization_decision": "ALLOW",
+                "idempotency_key": task.idempotency_key,
+            },
+        )
+
+        if tool in _SPECIALIST_TOOL_REGISTRY:
+            spec = _SPECIALIST_TOOL_REGISTRY[tool]
+            if spec.metadata.specialist_owner != step.specialist_agent:
+                raise PermissionError(
+                    f"Tool '{tool}' is owned by '{spec.metadata.specialist_owner}', not '{step.specialist_agent}'."
+                )
+            ctx = TrustedToolContext(
+                session=self.session,
+                current_user=executing_user,
+                task_id=task.id,
+                step_id=step.id,
+                email_provider=self._email_provider,
+                ucg_dispatcher=self._ucg_dispatcher,
+                requesting_user_id=requesting_user.id,
+                executing_user_id=executing_user.id,
+                target_user_id=target_user_id,
+                actor_role=executing_user.role,
+                agent_name=step.specialist_agent,
+                delegation_id=delegation_id,
+                authorization_scope=auth_scope,
+                approval_reference=approval_ref,
+            )
+            resp = await execute_specialist_tool(
+                spec,
+                trusted_ctx=ctx,
+                raw_input=dict(step.input_payload or {}),
+            )
+            if not resp.success:
+                raise RuntimeError(resp.error or f"Specialist tool '{tool}' failed.")
+            return resp.data if isinstance(resp.data, dict) else {"result": resp.data}
 
         if tool == "pg_discover_performers_and_venues":
             expected_att = int(step.input_payload.get("expected_attendance") or 100)
@@ -1270,21 +1602,19 @@ class AgenticOrchestratorService:
                 uses_amplified_sound=True,
             )
             civic_case_id: Optional[str] = None
-            user_rec = await UserRepository(self.session).get_by_id(task.user_id)
-            if user_rec is not None:
-                from app.services.pg_civic_permission_service import CivicPermissionService
-                civic_svc = CivicPermissionService(self.session, email_provider=self._email_provider)
-                c_case = await civic_svc.create_case_from_assessment(
-                    current_user=user_rec,
-                    event_id=task.context_json.get("event_id"),
-                    task_id=task.id,
-                    city=city,
-                    venue_type=v_type,
-                    authority_email=task.context_json.get("civic_authority_email"),
-                    title=task.title,
-                    idempotency_key=f"task_civic:{task.id}",
-                )
-                civic_case_id = c_case.id
+            from app.services.pg_civic_permission_service import CivicPermissionService
+            civic_svc = CivicPermissionService(self.session, email_provider=self._email_provider)
+            c_case = await civic_svc.create_case_from_assessment(
+                current_user=executing_user,
+                event_id=task.context_json.get("event_id"),
+                task_id=task.id,
+                city=city,
+                venue_type=v_type,
+                authority_email=task.context_json.get("civic_authority_email"),
+                title=task.title,
+                idempotency_key=f"task_civic:{task.id}",
+            )
+            civic_case_id = c_case.id
             return {
                 "civic_case_id": civic_case_id,
                 "classification": classification,
@@ -1373,7 +1703,7 @@ class AgenticOrchestratorService:
             created_ids: List[str] = []
             for r_title, r_cat, r_date, d_key in reminder_specs:
                 rem = await self.reminders_repo.create_reminder(
-                    user_id=task.user_id,
+                    user_id=executing_user.id,
                     title=r_title,
                     category=r_cat,  # type: ignore[arg-type]
                     target_date=r_date,
@@ -1396,15 +1726,12 @@ class AgenticOrchestratorService:
             }
 
         if tool == "pg_build_and_sync_schedule":
-            user_rec = await UserRepository(self.session).get_by_id(task.user_id)
-            if user_rec is None:
-                raise RuntimeError(f"User '{task.user_id}' not found for scheduling.")
             sched_svc = AutonomousSchedulingService(
                 self.session, ucg_dispatcher=self._ucg_dispatcher
             )
             tz_name = str(task.context_json.get("timezone") or "Asia/Kolkata")
             sched, items = await sched_svc.create_schedule_from_objective(
-                current_user=user_rec,
+                current_user=executing_user,
                 objective=task.objective,
                 instructions=task.instructions or "",
                 task_id=task.id,
@@ -1433,18 +1760,15 @@ class AgenticOrchestratorService:
                     }
                     for it in items
                 ],
-                "integration_status": sched_svc.get_integration_status(task.user_id),
+                "integration_status": sched_svc.get_integration_status(executing_user.id),
             }
 
         if tool == "pg_sync_external_schedule":
-            user_rec = await UserRepository(self.session).get_by_id(task.user_id)
-            if user_rec is None:
-                raise RuntimeError(f"User '{task.user_id}' not found for external sync.")
             sched_svc = AutonomousSchedulingService(
                 self.session, ucg_dispatcher=self._ucg_dispatcher
             )
             schedules = await sched_svc.sched_repo.list_schedules_for_user(
-                user_id=task.user_id, task_id=task.id
+                user_id=executing_user.id, task_id=task.id
             )
             synced_results = []
             for sched in schedules:
@@ -1453,7 +1777,7 @@ class AgenticOrchestratorService:
                     if it.target_adapter in ("calendar", "reminders", "both") and it.sync_status != "CANCELLED":
                         res_item = await sched_svc.sync_schedule_item(
                             item_id=it.id,
-                            current_user=user_rec,
+                            current_user=executing_user,
                             auto_approve_for_authorized_step=True,
                         )
                         synced_results.append(
@@ -1466,6 +1790,14 @@ class AgenticOrchestratorService:
                                 "last_error": res_item.last_error,
                             }
                         )
+            if approval_ref and hasattr(self.repo, "consume_approval"):
+                consumed = await self.repo.consume_approval(
+                    approval_id=approval_ref,
+                    step_id=step.id,
+                    bound_tool=tool,
+                )
+                if consumed is None:
+                    raise RuntimeError("Approval already consumed or expired.")
             return {
                 "synced_items": len([r for r in synced_results if r["sync_status"] == "SYNCED"]),
                 "failed_items": len([r for r in synced_results if r["sync_status"] == "FAILED"]),
@@ -1473,11 +1805,8 @@ class AgenticOrchestratorService:
             }
 
         if tool == "pg_prepare_communications_drafts":
-            user_rec = await UserRepository(self.session).get_by_id(task.user_id)
-            if user_rec is None:
-                raise RuntimeError(f"User '{task.user_id}' not found for communications.")
             comms = AutonomousCommsService(self.session, provider=self._email_provider)
-            contacts = await comms.discover_verified_contacts(user_id=task.user_id, city=city)
+            contacts = await comms.discover_verified_contacts(user_id=executing_user.id, city=city)
             venue_context_line = (
                 f"\nTarget Venue: {upstream_context.selected_venue_name}"
                 if upstream_context.selected_venue_name
@@ -1491,7 +1820,7 @@ class AgenticOrchestratorService:
             drafts = []
             for idx, c in enumerate(contacts[:3], start=1):
                 draft = await comms.prepare_draft(
-                    current_user=user_rec,
+                    current_user=executing_user,
                     recipient_type=c.contact_type,
                     recipient_name=c.name,
                     recipient_email=c.email,
@@ -1510,7 +1839,7 @@ class AgenticOrchestratorService:
                 drafts.append({"id": draft.id, "recipient": c.name, "email": c.email, "status": draft.status})
 
             civic_draft = await comms.prepare_draft(
-                current_user=user_rec,
+                current_user=executing_user,
                 recipient_type="civic_authority",
                 recipient_name=f"{city} Municipal Cultural & Police Permission Cell",
                 recipient_email=task.context_json.get("civic_authority_email"),
@@ -1541,12 +1870,9 @@ class AgenticOrchestratorService:
             }
 
         if tool == "pg_dispatch_approved_communications":
-            user_rec = await UserRepository(self.session).get_by_id(task.user_id)
-            if user_rec is None:
-                raise RuntimeError(f"User '{task.user_id}' not found for dispatch.")
             comms = AutonomousCommsService(self.session, provider=self._email_provider)
             msgs = await comms.comms_repo.list_messages_for_user(
-                user_id=task.user_id, task_id=task.id
+                user_id=executing_user.id, task_id=task.id
             )
             dispatched = []
             skipped_unapproved = 0
@@ -1554,7 +1880,7 @@ class AgenticOrchestratorService:
                 if m.direction == "OUTBOUND" and m.status == "APPROVED":
                     res_m = await comms.dispatch_message(
                         message_id=m.id,
-                        current_user=user_rec,
+                        current_user=executing_user,
                         auto_approved_by_step=False,
                     )
                     dispatched.append(
@@ -1567,6 +1893,14 @@ class AgenticOrchestratorService:
                     )
                 elif m.direction == "OUTBOUND" and m.status in ("AWAITING_APPROVAL", "DRAFTED"):
                     skipped_unapproved += 1
+            if approval_ref and hasattr(self.repo, "consume_approval"):
+                consumed = await self.repo.consume_approval(
+                    approval_id=approval_ref,
+                    step_id=step.id,
+                    bound_tool=tool,
+                )
+                if consumed is None:
+                    raise RuntimeError("Approval already consumed or expired.")
             return {
                 "dispatched_count": len([d for d in dispatched if d["status"] == "SENT"]),
                 "failed_count": len([d for d in dispatched if d["status"] == "FAILED"]),
@@ -1607,10 +1941,10 @@ class AgenticOrchestratorService:
         if tool == "ucg_inspect_workspace":
             from app.agents.local_operator.tools import inspect_local_device
 
-            dev = await inspect_local_device()
+            dev = await inspect_local_device(user_id=executing_user.id)
             return {"device_status": dev}
 
-        return {"status": "completed", "note": f"Executed {tool}"}
+        raise ValueError(f"Unsupported or unregistered tool '{tool}'.")
 
     async def _synthesize_completion_summary(
         self,
@@ -1670,7 +2004,20 @@ class AgenticOrchestratorService:
             new_status="READY",
             message="Task resumed by user.",
         )
-        return await self.run_task_cycle(task_id=task_id, actor_id=current_user.id)
+        lease_worker = f"resume:{current_user.id}:{task_id}:{uuid.uuid4().hex[:8]}"
+        claimed = await self.repo.claim_runnable_task(
+            worker_id=lease_worker,
+            lease_seconds=60,
+            task_id=task_id,
+        )
+        if claimed is None:
+            return updated
+        return await self.run_task_cycle(
+            task_id=task_id,
+            actor_id=current_user.id,
+            worker_id=lease_worker,
+            lease_seconds=60,
+        )
 
     async def cancel_task(self, *, task_id: str, current_user: UserRecord) -> AgenticTaskRecord:
         task = await self.repo.get_task(task_id)
@@ -1711,10 +2058,10 @@ class AgenticOrchestratorService:
             raise HTTPException(status_code=404, detail="Approval request not found.")
         if current_user.role != "admin" and approval.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Forbidden: You do not own this approval request.")
+        if approval.expires_at is not None and approval.expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=409, detail="Approval request has expired.")
         if approval.status != "PENDING":
-            task = await self.repo.get_task(approval.task_id)
-            assert task is not None
-            return approval, task
+            raise HTTPException(status_code=409, detail=f"Approval was already decided ({approval.status}).")
 
         target_status = "APPROVED" if approved else "REJECTED"
         decided = await self.repo.decide_approval(
@@ -1746,16 +2093,14 @@ class AgenticOrchestratorService:
                     for st in steps_for_task
                 )
                 if dispatch_done:
-                    task_rec = await self.repo.get_task(approval.task_id)
-                    if task_rec is not None:
-                        user_rec = await UserRepository(self.session).get_by_id(task_rec.user_id)
-                        if user_rec is not None:
-                            comms = AutonomousCommsService(self.session, provider=self._email_provider)
-                            await comms.dispatch_message(
-                                message_id=str(linked_msg_id),
-                                current_user=user_rec,
-                                auto_approved_by_step=False,
-                            )
+                    user_rec = await UserRepository(self.session).get_by_id(approval.user_id)
+                    if user_rec is not None:
+                        comms = AutonomousCommsService(self.session, provider=self._email_provider)
+                        await comms.dispatch_message(
+                            message_id=str(linked_msg_id),
+                            current_user=user_rec,
+                            auto_approved_by_step=False,
+                        )
         else:
             await self.repo.update_step(
                 step_id=approval.step_id,
@@ -1778,7 +2123,22 @@ class AgenticOrchestratorService:
         assert task is not None
         if task.status == "AWAITING_APPROVAL":
             task = await self.repo.transition_task(task_id=task.id, new_status="READY")
-        task = await self.run_task_cycle(task_id=task.id, actor_id=current_user.id)
+        lease_worker = f"approval:{current_user.id}:{approval.id}"
+        claimed = await self.repo.claim_runnable_task(
+            worker_id=lease_worker,
+            lease_seconds=60,
+            task_id=task.id,
+        )
+        if claimed is not None:
+            try:
+                task = await self.run_task_cycle(
+                    task_id=task.id,
+                    actor_id=current_user.id,
+                    worker_id=lease_worker,
+                    lease_seconds=60,
+                )
+            finally:
+                await self.repo.release_lease(task_id=task.id, worker_id=lease_worker)
         return decided, task
 
 
@@ -1887,6 +2247,8 @@ class PgAgenticWorker:
                     lease_seconds=lsec,
                 )
                 await exec_session.commit()
+        except LeaseLostError as exc:
+            logger.warning("Worker '%s' lost lease for task '%s'; aborting without state overwrite: %s", wid, claimed.id, exc)
         except Exception as exc:
             logger.warning("Worker '%s' failed executing task '%s': %s", wid, claimed.id, exc)
             try:
@@ -1901,6 +2263,7 @@ class PgAgenticWorker:
                                 new_status="READY",
                                 retry_count=next_retry,
                                 error_message=str(exc)[:300],
+                                expected_worker_id=wid,
                             )
                         else:
                             await repo.transition_task(
@@ -1908,6 +2271,7 @@ class PgAgenticWorker:
                                 new_status="FAILED",
                                 retry_count=next_retry,
                                 error_message=str(exc)[:300],
+                                expected_worker_id=wid,
                             )
                     await repo.release_lease(task_id=claimed.id, worker_id=wid)
                     await err_session.commit()

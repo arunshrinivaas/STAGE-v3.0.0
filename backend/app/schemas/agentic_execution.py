@@ -227,6 +227,8 @@ class ToolMetadata(BaseModel):
         "impact_flow",
         "communications",
         "local_operator",
+        "stage_provider_ops",
+        "performer_ops",
     ]
     purpose: str
     input_schema_name: str
@@ -249,6 +251,11 @@ class ToolExecutionMetadata(BaseModel):
     executed_at: datetime
     user_id: Optional[str] = None
     task_id: Optional[str] = None
+    requesting_user_id: Optional[str] = None
+    executing_user_id: Optional[str] = None
+    target_user_id: Optional[str] = None
+    delegation_id: Optional[str] = None
+    approval_reference: Optional[str] = None
 
 
 class SpecialistToolResponse(BaseModel):
