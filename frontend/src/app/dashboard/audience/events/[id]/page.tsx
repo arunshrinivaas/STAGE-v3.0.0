@@ -94,6 +94,25 @@ export default function AudienceEventSeatSelectionPage() {
     }
   };
 
+  if (hasVenueLayout && !confirmedResult && !activeHold) {
+    return (
+      <div className="fixed inset-0 z-40 w-screen h-[100dvh] bg-[#0c0e14] overflow-hidden">
+        <VenueViewAudienceViewer
+          eventId={eventId}
+          immersive
+          eventTitle={event ? `${event.title} · ${event.location.venueName}` : undefined}
+          backHref="/dashboard/audience"
+          onNoLayoutFallback={() => setHasVenueLayout(false)}
+          onHoldConfirmedForCheckout={(hold, labels) => {
+            setActiveHold(hold);
+            setHeldSeatLabels(labels);
+            setCheckoutError(null);
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#E8E5DC] rounded-xl p-4">

@@ -196,7 +196,7 @@ class PostgresBookingWorkflowService:
         event = await self.get_event_for_booking(payload.eventId)
 
         is_free_booking = (
-            event.event_model == "model_2_open_talent"
+            event.event_model in ("model_2_open_talent", "model_3_cause_driven")
             or event.ticketing_type in ("free_rsvp", "open_walkin")
             or "free" in event.price_label.lower()
             or "open" in event.price_label.lower()

@@ -1068,6 +1068,7 @@ export interface VenueViewHold {
 
 export interface EventVenueViewerData {
   event_id: string;
+  event_model?: "model_1_commercial" | "model_2_open_talent" | "model_3_cause_driven" | string;
   has_venue_layout: boolean;
   layout: VenueLayoutVersion | null;
   assets?: VenueGeometryAsset[];

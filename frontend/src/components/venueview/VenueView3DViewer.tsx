@@ -22,7 +22,31 @@ import {
   buildAuditoriumArchitecture,
   createTheatreSeatFrameGeometry,
   createTheatreSeatUpholsteryGeometry,
+  normalizeSeatTier,
+  SeatTierClass,
 } from "@/lib/venueview/auditorium3d";
+import {
+  classifyVenueEnvironment,
+  getEnvironmentSceneConfig,
+} from "@/lib/venueview/venueEnvironment";
+
+const TIER_AVAILABLE_COLORS: Record<SeatTierClass, number> = {
+  vip: 0x991b1b, // Rich Crimson / Burgundy Velvet (VIP / Gold)
+  premium: 0x1e40af, // Deep Sapphire Velvet (Premium / Silver)
+  standard: 0x475569, // Tailored Slate Upholstery (Standard)
+  economy: 0x78716c, // Warm Taupe Upholstery (Economy / Bronze)
+};
+
+const TIER_SCALES: Record<SeatTierClass, [number, number, number]> = {
+  vip: [1.14, 1.12, 1.12],
+  premium: [1.06, 1.06, 1.05],
+  standard: [1.0, 1.0, 1.0],
+  economy: [0.92, 0.92, 0.92],
+};
+
+function getAvailableSeatColor(tierLabel?: string | null): number {
+  return TIER_AVAILABLE_COLORS[normalizeSeatTier(tierLabel)];
+}
 
 interface VenueView3DViewerProps {
   viewer: EventVenueViewerData;
@@ -32,6 +56,15 @@ interface VenueView3DViewerProps {
   activeSectionId: string;
   activeLevelId: string | "all";
   onSeatClick: (seat: VenueSeat, inv?: EventSeatInventoryItem) => void;
+  onZoneClick?: (sectionId: string, zoneId: string) => void;
+  onClearInspectedSeat?: () => void;
+  onEnterSeatPov?: () => void;
+  inspectedZoneId?: string | null;
+  onClearInspectedZone?: () => void;
+  gaQuantity?: number;
+  onGaQuantityChange?: (qty: number) => void;
+  onHoldZone?: (sectionId: string, qty: number) => void;
+  immersive?: boolean;
   onExitPov: () => void;
   onAddInspectedSeat?: (seat: VenueSeat) => void;
   onRemoveInspectedSeat?: (seat: VenueSeat) => void;
@@ -43,12 +76,12 @@ interface VenueView3DViewerProps {
 }
 
 const SEAT_COLORS: Record<SeatDisplayStatus, number> = {
-  available: 0x0f766e,
-  selected_by_user: 0xd9532f,
-  held: 0xd97706,
-  booked: 0x475569,
-  unavailable: 0x9ca3af,
-  restricted: 0xea580c,
+  available: 0x475569,
+  selected_by_user: 0xf59e0b,
+  held: 0xb45309,
+  booked: 0x27272a,
+  unavailable: 0x3f3f46,
+  restricted: 0x7c3aed,
 };
 
 const INSPECTING_HIGHLIGHT_COLOR = 0xf59e0b;
@@ -61,6 +94,15 @@ export function VenueView3DViewer({
   activeSectionId,
   activeLevelId,
   onSeatClick,
+  onZoneClick,
+  onClearInspectedSeat,
+  onEnterSeatPov,
+  inspectedZoneId,
+  onClearInspectedZone,
+  gaQuantity = 1,
+  onGaQuantityChange,
+  onHoldZone,
+  immersive = true,
   onExitPov,
   onAddInspectedSeat,
   onRemoveInspectedSeat,
@@ -70,11 +112,14 @@ export function VenueView3DViewer({
   onReviewSelectedSeats,
   onFallbackTo2D,
 }: VenueView3DViewerProps) {
+  const viewportWrapperRef = useRef<HTMLDivElement | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const instancedSeatsRef = useRef<THREE.InstancedMesh | null>(null);
   const instancedFramesRef = useRef<THREE.InstancedMesh | null>(null);
+  const zoneMeshesRef = useRef<THREE.Mesh[]>([]);
   const visibleSeatsRef = useRef<VenueSeat[]>([]);
   const sightlineGroupRef = useRef<THREE.Group | null>(null);
   const camAnimRef = useRef<{
@@ -90,12 +135,27 @@ export function VenueView3DViewer({
   const [assetStatus, setAssetStatus] = useState<"loading" | "loaded_glb" | "procedural" | "error">("procedural");
   const [assetMessage, setAssetMessage] = useState<string>("Architectural 3D Digital Twin built from published layout.");
   const [sightlineInfo, setSightlineInfo] = useState<SightlinePreview | null>(null);
-  const [hoveredInfo, setHoveredInfo] = useState<{
-    seat: VenueSeat;
-    status: SeatDisplayStatus;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [hoveredInfo, setHoveredInfo] = useState<
+    | {
+        kind: "seat";
+        seat: VenueSeat;
+        status: SeatDisplayStatus;
+        tier?: string;
+        priceLabel?: string;
+        x: number;
+        y: number;
+      }
+    | {
+        kind: "zone";
+        zoneName: string;
+        sectionName: string;
+        available: number;
+        priceLabel: string;
+        x: number;
+        y: number;
+      }
+    | null
+  >(null);
 
   const seatInvMap = useMemo(() => {
     const map = new Map<string, EventSeatInventoryItem>();
@@ -110,6 +170,16 @@ export function VenueView3DViewer({
     for (const s of viewer.sections) map.set(s.id, s.name);
     return map;
   }, [viewer.sections]);
+
+  const sectionMap = useMemo(() => {
+    const map = new Map(viewer.sections.map((s) => [s.id, s]));
+    return map;
+  }, [viewer.sections]);
+
+  const sectionInvMap = useMemo(() => {
+    const map = new Map((viewer.section_inventory || []).map((i) => [i.section_id, i]));
+    return map;
+  }, [viewer.section_inventory]);
 
   const rowLabelMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -127,6 +197,10 @@ export function VenueView3DViewer({
   selectedSeatIdsRef.current = selectedSeatIds;
   const inspectedSeatIdRef = useRef(inspectedSeatId);
   inspectedSeatIdRef.current = inspectedSeatId;
+  const cameraModeRef = useRef(cameraMode);
+  cameraModeRef.current = cameraMode;
+  const savedOrbitPoseRef = useRef<{ pos: THREE.Vector3; target: THREE.Vector3 } | null>(null);
+  const [hoveredSeatId, setHoveredSeatId] = useState<string | null>(null);
 
   const animateCameraTo = useCallback(
     (endPos: THREE.Vector3, endTarget: THREE.Vector3, durationMs = 550) => {
@@ -146,15 +220,54 @@ export function VenueView3DViewer({
   );
 
   const resetCameraToFit = useCallback(() => {
-    const w = Number(viewer.layout?.bounds_json?.width_m ?? 40);
-    const d = Number(viewer.layout?.bounds_json?.depth_m ?? 50);
-    const dist = Math.max(w, d) * 0.68;
+    const saved = savedOrbitPoseRef.current;
+    if (cameraModeRef.current === "seat_pov" && saved) {
+      savedOrbitPoseRef.current = null;
+      animateCameraTo(saved.pos, saved.target);
+      onExitPov();
+      return;
+    }
+    const w = Number(viewer.layout?.bounds_json?.width_m ?? 36);
+    const d = Number(viewer.layout?.bounds_json?.depth_m ?? 44);
     animateCameraTo(
-      new THREE.Vector3(dist * 0.28, dist * 0.52, dist * 0.92),
-      new THREE.Vector3(0, 0.8, 0)
+      new THREE.Vector3(w * 0.22, Math.max(8.5, d * 0.26), d * 0.44),
+      new THREE.Vector3(0, 1.6, -2.5)
     );
     onExitPov();
   }, [animateCameraTo, onExitPov, viewer.layout]);
+
+  const zoomBy = useCallback((factor: number) => {
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    if (!cam || !ctrl) return;
+    const offset = cam.position.clone().sub(ctrl.target);
+    const nextLen = THREE.MathUtils.clamp(offset.length() * factor, ctrl.minDistance, ctrl.maxDistance);
+    offset.setLength(nextLen);
+    animateCameraTo(ctrl.target.clone().add(offset), ctrl.target.clone(), 220);
+  }, [animateCameraTo]);
+
+  const toggleFullscreen = useCallback(async () => {
+    const el = viewportWrapperRef.current || containerRef.current;
+    if (!el || typeof document === "undefined") return;
+    try {
+      if (!document.fullscreenElement) {
+        await el.requestFullscreen();
+        setIsFullscreen(true);
+      } else {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch {
+      // Fullscreen API unavailable in restricted iframe/headless contexts
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
 
   const focusOnSection = useCallback(() => {
     const secSeats = viewer.seats.filter((s) => s.section_id === activeSectionId);
@@ -192,6 +305,9 @@ export function VenueView3DViewer({
     if (cameraMode === "seat_pov" && inspectedSeatId) {
       const seat = viewer.seats.find((s) => s.id === inspectedSeatId);
       if (seat) {
+        if (!savedOrbitPoseRef.current) {
+          savedOrbitPoseRef.current = { pos: cam.position.clone(), target: ctrl.target.clone() };
+        }
         const preview = computeSeatCameraAndSightline(
           seat,
           viewer.spatial_features,
@@ -215,19 +331,25 @@ export function VenueView3DViewer({
     }
 
     setSightlineInfo(null);
+    const w = Number(viewer.layout?.bounds_json?.width_m ?? 36);
+    const d = Number(viewer.layout?.bounds_json?.depth_m ?? 44);
     ctrl.maxPolarAngle = Math.PI / 2 - 0.02;
-    ctrl.minDistance = 2.0;
+    ctrl.minDistance = 3.2;
+    ctrl.maxDistance = Boolean(viewer.venue_meta?.is_outdoor) ? Math.max(w, d) * 1.8 : Math.min(d * 0.7, 26);
     ctrl.enablePan = true;
-    cam.fov = 48;
+    cam.fov = 46;
     cam.updateProjectionMatrix();
-    const w = Number(viewer.layout?.bounds_json?.width_m ?? 40);
-    const d = Number(viewer.layout?.bounds_json?.depth_m ?? 50);
-    const dist = Math.max(w, d) * 0.68;
-    animateCameraTo(
-      new THREE.Vector3(dist * 0.28, dist * 0.52, dist * 0.92),
-      new THREE.Vector3(0, 0.8, 0),
-      550
-    );
+    const saved = savedOrbitPoseRef.current;
+    if (saved) {
+      savedOrbitPoseRef.current = null;
+      animateCameraTo(saved.pos, saved.target, 550);
+    } else {
+      animateCameraTo(
+        new THREE.Vector3(w * 0.22, Math.max(8.5, d * 0.26), d * 0.44),
+        new THREE.Vector3(0, 1.6, -2.5),
+        550
+      );
+    }
     ctrl.update();
   }, [cameraMode, inspectedSeatId, animateCameraTo, viewer.layout, viewer.seats, viewer.spatial_features]);
 
@@ -250,38 +372,40 @@ export function VenueView3DViewer({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const envType = classifyVenueEnvironment(viewer);
+    const envConfig = getEnvironmentSceneConfig(envType);
+
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
-    const isOutdoor = Boolean(viewer.venue_meta?.is_outdoor);
-    renderer.setClearColor(isOutdoor ? 0xdbeafe : 0x131110);
+    renderer.toneMappingExposure = 1.24;
+    renderer.setClearColor(envConfig.skyColor);
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(isOutdoor ? 0xdbeafe : 0x131110, isOutdoor ? 0.004 : 0.0065);
+    scene.background = new THREE.Color(envConfig.skyColor);
+    scene.fog = new THREE.FogExp2(envConfig.fogColor, envConfig.isOutdoor ? 0.0032 : 0.0052);
 
-    const camera = new THREE.PerspectiveCamera(48, width / height, 0.1, 600);
-    const boundsW = Number(viewer.layout.bounds_json?.width_m ?? 40);
-    const boundsD = Number(viewer.layout.bounds_json?.depth_m ?? 50);
-    const initDist = Math.max(boundsW, boundsD) * 0.68;
-    camera.position.set(initDist * 0.28, initDist * 0.52, initDist * 0.92);
+    const camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 600);
+    const boundsW = Number(viewer.layout.bounds_json?.width_m ?? 36);
+    const boundsD = Number(viewer.layout.bounds_json?.depth_m ?? 44);
+    camera.position.set(boundsW * 0.22, Math.max(8.5, boundsD * 0.26), boundsD * 0.44);
     cameraRef.current = camera;
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI / 2 - 0.02;
-    controls.minDistance = 2.0;
-    controls.maxDistance = Math.max(boundsW, boundsD) * 2.2;
-    controls.target.set(0, 0.8, 0);
+    controls.minDistance = 3.2;
+    controls.maxDistance = envConfig.isOutdoor ? Math.max(boundsW, boundsD) * 1.8 : Math.min(boundsD * 0.7, 26);
+    controls.target.set(0, 1.6, -2.5);
     controls.update();
     controlsRef.current = controls;
 
-    // Theatrical / Natural Lighting
-    const hemi = new THREE.HemisphereLight(isOutdoor ? 0xffffff : 0xfff5e6, isOutdoor ? 0x3b4d36 : 0x1e1b18, 0.72);
+    // Environment-adaptive Lighting
+    const hemi = new THREE.HemisphereLight(envConfig.ambientColor, envConfig.groundColor, envConfig.ambientIntensity);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.15);
+    const keyLight = new THREE.DirectionalLight(envConfig.keyLightColor, envConfig.keyLightIntensity);
     keyLight.position.set(16, 28, 20);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(1024, 1024);
@@ -294,7 +418,7 @@ export function VenueView3DViewer({
     keyLight.shadow.camera.bottom = -dShadow;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xc7d2fe, 0.42);
+    const fillLight = new THREE.DirectionalLight(envConfig.fillLightColor, envConfig.fillLightIntensity);
     fillLight.position.set(-18, 16, -14);
     scene.add(fillLight);
 
@@ -328,15 +452,14 @@ export function VenueView3DViewer({
       );
     } else {
       setAssetStatus("procedural");
-      setAssetMessage(
-        isOutdoor
-          ? "3D Outdoor Venue Twin built from published layout."
-          : "3D Architectural Auditorium Twin built from published layout."
-      );
+      setAssetMessage(`3D ${envConfig.label} Digital Twin built from published layout.`);
     }
 
     // 2. Architectural Auditorium Geometry
     buildAuditoriumArchitecture(scene, viewer, activeLevelId, activeSectionId, disposables);
+    zoneMeshesRef.current = scene.children.filter(
+      (obj): obj is THREE.Mesh => obj instanceof THREE.Mesh && Boolean(obj.userData?.zoneId)
+    );
 
     // 3. Two-Tone Instanced Theatre Chairs (metallic frame + upholstered cushion/backrest)
     const visibleSections = viewer.sections.filter(
@@ -347,21 +470,21 @@ export function VenueView3DViewer({
     visibleSeatsRef.current = visibleSeats;
 
     if (visibleSeats.length > 0) {
-      const frameGeo = createTheatreSeatFrameGeometry();
+      const frameGeo = createTheatreSeatFrameGeometry("premium");
       const frameMat = new THREE.MeshStandardMaterial({
-        color: 0x26262a,
-        roughness: 0.45,
+        color: 0x3b3532,
+        roughness: 0.42,
         metalness: 0.55,
       });
       const frameInst = new THREE.InstancedMesh(frameGeo, frameMat, visibleSeats.length);
       frameInst.castShadow = true;
       frameInst.receiveShadow = true;
 
-      const padGeo = createTheatreSeatUpholsteryGeometry();
+      const padGeo = createTheatreSeatUpholsteryGeometry("premium");
       const padMat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
-        roughness: 0.86,
-        metalness: 0.04,
+        roughness: 0.56,
+        metalness: 0.08,
       });
       const padInst = new THREE.InstancedMesh(padGeo, padMat, visibleSeats.length);
       padInst.castShadow = true;
@@ -374,9 +497,12 @@ export function VenueView3DViewer({
         const yaw = computeSeatYawTowardStage(seat, viewer.spatial_features, transform);
         const isSel = selectedSeatIdsRef.current.includes(seat.id);
         const isInsp = inspectedSeatIdRef.current === seat.id;
-        dummy.position.set(pos.x, pos.y + (isSel || isInsp ? 0.06 : 0), pos.z);
+        const sec = sectionMap.get(seat.section_id);
+        const [sx, sy, sz] = TIER_SCALES[normalizeSeatTier(sec?.pricing_tier)];
+        const selBoost = isSel || isInsp ? 1.09 : 1.0;
+        dummy.position.set(pos.x, pos.y, pos.z);
         dummy.rotation.set(0, THREE.MathUtils.degToRad(yaw), 0);
-        dummy.scale.setScalar(isSel || isInsp ? 1.1 : 1.0);
+        dummy.scale.set(sx * selBoost, sy * selBoost, sz * selBoost);
         dummy.updateMatrix();
         frameInst.setMatrixAt(idx, dummy.matrix);
         padInst.setMatrixAt(idx, dummy.matrix);
@@ -388,7 +514,12 @@ export function VenueView3DViewer({
           tmpColor.setHex(INSPECTING_HIGHLIGHT_COLOR);
         } else {
           const status: SeatDisplayStatus = inv?.display_status || "unavailable";
-          tmpColor.setHex(SEAT_COLORS[status]);
+          if (status === "available") {
+            const sec = sectionMap.get(seat.section_id);
+            tmpColor.setHex(getAvailableSeatColor(sec?.pricing_tier));
+          } else {
+            tmpColor.setHex(SEAT_COLORS[status]);
+          }
         }
         padInst.setColorAt(idx, tmpColor);
       });
@@ -425,53 +556,103 @@ export function VenueView3DViewer({
       downY = e.clientY;
     };
 
-    const pickSeatAt = (clientX: number, clientY: number): VenueSeat | null => {
+    const pickTargetAt = (
+      clientX: number,
+      clientY: number
+    ): { kind: "seat"; seat: VenueSeat } | { kind: "zone"; zoneId: string; sectionId: string } | null => {
       const targets: THREE.Object3D[] = [];
       if (instancedSeatsRef.current) targets.push(instancedSeatsRef.current);
       if (instancedFramesRef.current) targets.push(instancedFramesRef.current);
+      for (const zm of zoneMeshesRef.current) targets.push(zm);
       if (targets.length === 0) return null;
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(targets, false);
-      if (hits.length > 0 && typeof hits[0].instanceId === "number") {
-        return visibleSeatsRef.current[hits[0].instanceId] ?? null;
+      if (hits.length > 0) {
+        const hit = hits[0];
+        if (typeof hit.instanceId === "number") {
+          const seat = visibleSeatsRef.current[hit.instanceId];
+          if (seat) return { kind: "seat", seat };
+        }
+        const zId = hit.object?.userData?.zoneId;
+        const sId = hit.object?.userData?.sectionId;
+        if (typeof zId === "string" && typeof sId === "string") {
+          return { kind: "zone", zoneId: zId, sectionId: sId };
+        }
       }
       return null;
     };
 
     const handlePointerUp = (e: PointerEvent) => {
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
-      const seat = pickSeatAt(e.clientX, e.clientY);
-      if (seat) {
-        onSeatClickRef.current(seat, seatInvMapRef.current.get(seat.id));
+      const picked = pickTargetAt(e.clientX, e.clientY);
+      if (picked?.kind === "seat") {
+        onSeatClickRef.current(picked.seat, seatInvMapRef.current.get(picked.seat.id));
+      } else if (picked?.kind === "zone" && onZoneClick) {
+        onZoneClick(picked.sectionId, picked.zoneId);
       }
     };
 
     const handlePointerMove = (e: PointerEvent) => {
-      const seat = pickSeatAt(e.clientX, e.clientY);
-      if (!seat) {
+      const picked = pickTargetAt(e.clientX, e.clientY);
+      if (!picked) {
         setHoveredInfo(null);
+        setHoveredSeatId(null);
         renderer.domElement.style.cursor = "grab";
         return;
       }
       const rect = renderer.domElement.getBoundingClientRect();
-      const inv = seatInvMapRef.current.get(seat.id);
-      const status: SeatDisplayStatus = selectedSeatIdsRef.current.includes(seat.id)
-        ? "selected_by_user"
-        : inv?.display_status || "unavailable";
-      renderer.domElement.style.cursor =
-        status === "available" || status === "selected_by_user" ? "pointer" : "not-allowed";
-      setHoveredInfo({
-        seat,
-        status,
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      });
+      if (picked.kind === "seat") {
+        const seat = picked.seat;
+        setHoveredSeatId(seat.id);
+        const inv = seatInvMapRef.current.get(seat.id);
+        const sec = sectionMap.get(seat.section_id);
+        const status: SeatDisplayStatus = selectedSeatIdsRef.current.includes(seat.id)
+          ? "selected_by_user"
+          : inv?.display_status || "unavailable";
+        const priceLabel =
+          viewer.pricing.is_free_booking || (inv?.price_amount ?? 0) <= 0
+            ? "Free Admission"
+            : `₹${inv?.price_amount.toFixed(0)}`;
+        renderer.domElement.style.cursor =
+          status === "available" || status === "selected_by_user" ? "pointer" : "not-allowed";
+        setHoveredInfo({
+          kind: "seat",
+          seat,
+          status,
+          tier: sec?.pricing_tier || undefined,
+          priceLabel,
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top,
+        });
+      } else {
+        setHoveredSeatId(null);
+        const zone = viewer.zones.find((z) => z.id === picked.zoneId);
+        const secInv = sectionInvMap.get(picked.sectionId);
+        const available = secInv?.available_capacity ?? zone?.capacity ?? 0;
+        const priceLabel =
+          viewer.pricing.is_free_booking || (secInv?.price_amount ?? 0) <= 0
+            ? "Free Admission"
+            : `₹${secInv?.price_amount.toFixed(0)}`;
+        renderer.domElement.style.cursor = available > 0 ? "pointer" : "not-allowed";
+        setHoveredInfo({
+          kind: "zone",
+          zoneName: zone?.name || "Standing / GA Zone",
+          sectionName: sectionNameMap.get(picked.sectionId) || "Section",
+          available,
+          priceLabel,
+          x: e.clientX - rect.left,
+          y: e.clientY - rect.top,
+        });
+      }
     };
 
-    const handlePointerLeave = () => setHoveredInfo(null);
+    const handlePointerLeave = () => {
+      setHoveredInfo(null);
+      setHoveredSeatId(null);
+    };
 
     renderer.domElement.addEventListener("pointerdown", handlePointerDown);
     renderer.domElement.addEventListener("pointerup", handlePointerUp);
@@ -503,6 +684,13 @@ export function VenueView3DViewer({
         if (rawT >= 1) camAnimRef.current = null;
       }
       controls.update();
+      if (!envConfig.isOutdoor && cameraModeRef.current === "orbit") {
+        const halfW = Math.max(12.5, Math.max(24, boundsW) * 0.46) - 1.2;
+        const maxZ = Math.max(28, boundsD) * 0.5 + 4.4;
+        camera.position.x = THREE.MathUtils.clamp(camera.position.x, -halfW, halfW);
+        camera.position.y = THREE.MathUtils.clamp(camera.position.y, 1.1, 9.6);
+        camera.position.z = THREE.MathUtils.clamp(camera.position.z, -4.5, maxZ);
+      }
       renderer.render(scene, camera);
     };
     animId = requestAnimationFrame(animate);
@@ -546,9 +734,12 @@ export function VenueView3DViewer({
       const yaw = computeSeatYawTowardStage(seat, viewer.spatial_features, transform);
       const isSel = selectedSeatIds.includes(seat.id);
       const isInsp = inspectedSeatId === seat.id;
-      dummy.position.set(pos.x, pos.y + (isSel || isInsp ? 0.06 : 0), pos.z);
+      const sec = sectionMap.get(seat.section_id);
+      const [sx, sy, sz] = TIER_SCALES[normalizeSeatTier(sec?.pricing_tier)];
+      const selBoost = isSel || isInsp ? 1.09 : 1.0;
+      dummy.position.set(pos.x, pos.y + (isSel || isInsp ? 0.07 : 0), pos.z);
       dummy.rotation.set(0, THREE.MathUtils.degToRad(yaw), 0);
-      dummy.scale.setScalar(isSel || isInsp ? 1.1 : 1.0);
+      dummy.scale.set(sx * selBoost, sy * selBoost, sz * selBoost);
       dummy.updateMatrix();
       frameInst.setMatrixAt(idx, dummy.matrix);
       padInst.setMatrixAt(idx, dummy.matrix);
@@ -558,9 +749,16 @@ export function VenueView3DViewer({
         tmpColor.setHex(SEAT_COLORS.selected_by_user);
       } else if (isInsp) {
         tmpColor.setHex(INSPECTING_HIGHLIGHT_COLOR);
+      } else if (hoveredSeatId === seat.id) {
+        tmpColor.setHex(0xfbbf24);
       } else {
         const status: SeatDisplayStatus = inv?.display_status || "unavailable";
-        tmpColor.setHex(SEAT_COLORS[status]);
+        if (status === "available") {
+          const sec = sectionMap.get(seat.section_id);
+          tmpColor.setHex(getAvailableSeatColor(sec?.pricing_tier));
+        } else {
+          tmpColor.setHex(SEAT_COLORS[status]);
+        }
       }
       padInst.setColorAt(idx, tmpColor);
     });
@@ -571,7 +769,7 @@ export function VenueView3DViewer({
     frameInst.computeBoundingSphere();
     padInst.computeBoundingBox();
     padInst.computeBoundingSphere();
-  }, [selectedSeatIds, inspectedSeatId, seatInvMap, viewer.layout, viewer.spatial_features]);
+  }, [selectedSeatIds, inspectedSeatId, hoveredSeatId, seatInvMap, sectionMap, viewer.layout, viewer.spatial_features]);
 
   // Render visible sightline ray when inspecting seat POV
   useEffect(() => {
@@ -623,8 +821,9 @@ export function VenueView3DViewer({
     : null;
 
   return (
-    <div className="space-y-2.5">
-      {/* 3D Status & Camera Controls */}
+    <div ref={viewportWrapperRef} className={immersive ? "relative w-full h-full" : "space-y-2.5"}>
+      {/* Non-immersive toolbar fallback */}
+      {!immersive && (
       <div className="flex flex-wrap items-center justify-between gap-2 bg-[#FAF8F4] border border-[#E8E5DC] rounded-xl p-2.5 text-xs">
         <span
           data-testid="venueview-3d-source-badge"
@@ -673,6 +872,7 @@ export function VenueView3DViewer({
           )}
         </div>
       </div>
+      )}
 
       {/* Missing geometry notice if layout has no seats */}
       {viewer.seats.length === 0 && viewer.zones.length === 0 && (
@@ -682,7 +882,84 @@ export function VenueView3DViewer({
       )}
 
       {/* WebGL Canvas Container */}
-      <div className="relative">
+      <div className={immersive ? "relative w-full h-full" : "relative"}>
+        {/* Top-Center Compact Translucent Seat-Class Legend */}
+        <div
+          data-testid="venueview-tier-legend"
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-white/90 px-3.5 py-1.5 rounded-full bg-[#111318]/80 border border-white/15 backdrop-blur-md shadow-lg max-w-[calc(100%-24px)]"
+        >
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#991b1b]" /> VIP / Gold</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#1e40af]" /> Premium / Silver</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#475569]" /> Standard</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#78716c]" /> Economy / Bronze</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#f59e0b]" /> Selected</span>
+          <span className="inline-flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-[#27272a] border border-white/25" /> Taken</span>
+        </div>
+
+        {/* Left-Side Vertical Floating Navigation Toolbar */}
+        <div
+          data-testid="venueview-floating-toolbar"
+          className="absolute left-3 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-1.5 p-1.5 rounded-2xl bg-[#111318]/80 border border-white/15 backdrop-blur-md shadow-xl text-white text-xs"
+        >
+          <button
+            type="button"
+            onClick={() => zoomBy(0.78)}
+            title="Zoom In"
+            aria-label="Zoom In"
+            className="w-8 h-8 rounded-xl bg-white/5 hover:bg-white/15 flex items-center justify-center font-bold"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            onClick={() => zoomBy(1.25)}
+            title="Zoom Out"
+            aria-label="Zoom Out"
+            className="w-8 h-8 rounded-xl bg-white/5 hover:bg-white/15 flex items-center justify-center font-bold"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            onClick={resetCameraToFit}
+            title="Fit Venue / Reset View"
+            aria-label="Fit Venue"
+            className="w-8 h-8 rounded-xl bg-white/5 hover:bg-white/15 flex items-center justify-center text-[11px]"
+          >
+            ⌖
+          </button>
+          <button
+            type="button"
+            onClick={focusOnSection}
+            title="Focus Active Section"
+            aria-label="Focus Section"
+            className="w-8 h-8 rounded-xl bg-white/5 hover:bg-white/15 flex items-center justify-center text-[11px]"
+          >
+            ◎
+          </button>
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            title={isFullscreen ? "Exit Fullscreen" : "Enter Fullscreen"}
+            aria-label="Toggle Fullscreen"
+            className="w-8 h-8 rounded-xl bg-white/5 hover:bg-white/15 flex items-center justify-center text-[11px]"
+          >
+            {isFullscreen ? "✕" : "⛶"}
+          </button>
+          {cameraMode === "seat_pov" && (
+            <button
+              type="button"
+              data-testid="venueview-pov-btn"
+              onClick={resetCameraToFit}
+              title="Return to Auditorium"
+              aria-label="Return to Auditorium"
+              className="w-8 h-8 rounded-xl bg-[#C85A32] hover:bg-[#B24D28] flex items-center justify-center text-[11px] font-bold"
+            >
+              ↺
+            </button>
+          )}
+        </div>
+
         <div
           ref={containerRef}
           data-testid="venueview-3d-canvas"
@@ -696,137 +973,259 @@ export function VenueView3DViewer({
           data-sightline-dist={sightlineInfo ? String(sightlineInfo.distanceMeters) : ""}
           role="img"
           aria-label="Interactive 3D VenueView Digital Twin"
-          className="w-full h-[clamp(360px,54vh,520px)] border border-[#E2DDD2] rounded-xl overflow-hidden bg-[#131110]"
+          className={
+            immersive
+              ? "w-full h-full overflow-hidden bg-[#111318]"
+              : "w-full h-[clamp(520px,74vh,820px)] border border-[#E2DDD2] rounded-xl overflow-hidden bg-[#131110]"
+          }
         />
         {hoveredInfo && (
           <div
-            className="pointer-events-none absolute z-10 px-2.5 py-1.5 rounded-lg bg-[#191817]/90 text-white text-[11px] shadow-lg border border-white/15"
-            style={{ left: Math.min(hoveredInfo.x + 12, 420), top: Math.max(8, hoveredInfo.y - 36) }}
+            data-testid="venueview-hover-tooltip"
+            className="pointer-events-none absolute z-20 px-3 py-2 rounded-xl bg-[#191817]/95 text-white text-[11px] shadow-xl border border-white/15 backdrop-blur-xs max-w-[260px]"
+            style={{
+              left: Math.max(10, Math.min(hoveredInfo.x + 14, (containerRef.current?.clientWidth || 720) - 270)),
+              top: Math.max(10, hoveredInfo.y - 54),
+            }}
           >
-            <div className="font-semibold">
-              {sectionNameMap.get(hoveredInfo.seat.section_id) || "Section"} •{" "}
-              {rowLabelMap.get(hoveredInfo.seat.row_id)
-                ? `Row ${rowLabelMap.get(hoveredInfo.seat.row_id)}`
-                : "Row Unassigned"}{" "}
-              • {hoveredInfo.seat.seat_code}
-            </div>
-            <div className="text-white/75 capitalize">{hoveredInfo.status.replace(/_/g, " ")}</div>
+            {hoveredInfo.kind === "seat" ? (
+              <>
+                <div className="font-semibold text-white">
+                  {sectionNameMap.get(hoveredInfo.seat.section_id) || "Section"} •{" "}
+                  {rowLabelMap.get(hoveredInfo.seat.row_id)
+                    ? `Row ${rowLabelMap.get(hoveredInfo.seat.row_id)}`
+                    : "Row Unassigned"}{" "}
+                  • {hoveredInfo.seat.seat_code}
+                </div>
+                <div className="text-white/80 capitalize mt-0.5">
+                  {hoveredInfo.status.replace(/_/g, " ")}
+                  {hoveredInfo.tier ? ` · ${hoveredInfo.tier}` : ""}
+                  {hoveredInfo.priceLabel ? ` · ${hoveredInfo.priceLabel}` : ""}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="font-semibold text-white">
+                  {hoveredInfo.sectionName} · {hoveredInfo.zoneName}
+                </div>
+                <div className="text-white/80 mt-0.5">
+                  {hoveredInfo.available} spots left · {hoveredInfo.priceLabel}
+                </div>
+              </>
+            )}
           </div>
         )}
-      </div>
 
-      {/* Seat-Level POV Inspection Card (Stage A & B) */}
-      {cameraMode === "seat_pov" && activeSeatObj && sightlineInfo && (
-        <div
-          data-testid="venueview-pov-inspection-card"
-          className="rounded-xl bg-[#191817] text-[#FAFAF7] p-3.5 space-y-3 text-xs border border-[#332E2A]"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div>
-              <div className="text-sm font-bold text-white" data-testid="pov-seat-heading">
-                Seat {activeSeatObj.seat_code} | {activeSectionName}
-              </div>
-              <div className="text-white/75 mt-0.5">
-                {activeRowLabel ? `Row ${activeRowLabel}` : "Row"} · Seat {activeSeatObj.seat_label} ·{" "}
-                {viewer.pricing.is_free_booking
-                  ? "Free RSVP"
-                  : activeSeatInv?.price_amount
-                  ? `₹${activeSeatInv.price_amount}`
-                  : "Unpriced"}
-              </div>
-            </div>
-            <span className="px-2 py-0.5 rounded-full bg-white/10 text-amber-200 text-[11px]">
-              3D Seat-Level POV
-            </span>
+        {/* Floating Seat Detail Window Over the Venue (Reference Video Pattern) */}
+        {activeSeatObj && (
+          <div
+            data-testid="venueview-floating-seat-card"
+            className="absolute top-3 right-3 z-30 w-[min(330px,calc(100%-24px))] rounded-2xl bg-[#191817]/95 text-[#FAFAF7] p-4 space-y-3 text-xs shadow-2xl border border-white/15 backdrop-blur-md"
+          >
+            {(() => {
+              const secObj = sectionMap.get(activeSeatObj.section_id);
+              const sight =
+                sightlineInfo ||
+                computeSeatCameraAndSightline(
+                  activeSeatObj,
+                  viewer.spatial_features,
+                  viewer.layout?.transform_json
+                );
+              return (
+                <>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">
+                        {secObj?.pricing_tier || "Standard"} · {activeSectionName}
+                      </div>
+                      <div className="text-sm font-bold text-white mt-0.5" data-testid="pov-seat-heading">
+                        Seat {activeSeatObj.seat_code}
+                      </div>
+                      <div className="text-white/75 mt-0.5">
+                        {activeRowLabel ? `Row ${activeRowLabel}` : "Row"} · Seat {activeSeatObj.seat_label} ·{" "}
+                        <span className="capitalize">
+                          {(activeSeatInv?.display_status || "unavailable").replace(/_/g, " ")}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-sm text-amber-300">
+                        {viewer.pricing.is_free_booking
+                          ? "Free"
+                          : activeSeatInv?.price_amount
+                          ? `₹${activeSeatInv.price_amount}`
+                          : "—"}
+                      </span>
+                      {onClearInspectedSeat && (
+                        <button
+                          type="button"
+                          aria-label="Close seat details"
+                          onClick={onClearInspectedSeat}
+                          className="w-6 h-6 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-xs"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="bg-white/5 rounded-lg p-2">
+                      <div className="text-white/60">Stage Distance</div>
+                      <div className="font-semibold text-white">{sight.distanceMeters} m</div>
+                    </div>
+                    <div className="bg-white/5 rounded-lg p-2">
+                      <div className="text-white/60">Sightline</div>
+                      <div className="font-semibold text-white">
+                        {activeSeatObj.restricted_view ? "Restricted" : `Clear (${sight.yawDeg}°)`}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {canAddInspected && onAddInspectedSeat && (
+                      <button
+                        type="button"
+                        data-testid="pov-add-seat-btn"
+                        onClick={() => onAddInspectedSeat(activeSeatObj)}
+                        className="flex-1 px-3 py-1.5 rounded-lg bg-[#C85A32] hover:bg-[#B24D28] text-white font-semibold"
+                      >
+                        Select Seat
+                      </button>
+                    )}
+                    {isInspectedSelected && onRemoveInspectedSeat && (
+                      <button
+                        type="button"
+                        data-testid="pov-remove-seat-btn"
+                        onClick={() => onRemoveInspectedSeat(activeSeatObj)}
+                        className="flex-1 px-3 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-700 text-white font-semibold"
+                      >
+                        Remove Seat
+                      </button>
+                    )}
+                    {cameraMode === "seat_pov" ? (
+                      <button
+                        type="button"
+                        data-testid="pov-back-auditorium-btn"
+                        onClick={resetCameraToFit}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium"
+                      >
+                        Overview
+                      </button>
+                    ) : (
+                      onEnterSeatPov && (
+                        <button
+                          type="button"
+                          data-testid="pov-enter-btn"
+                          onClick={onEnterSeatPov}
+                          className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium"
+                        >
+                          3D Seat View
+                        </button>
+                      )
+                    )}
+                    {selectedSeatIds.length > 1 && onPrevSelectedSeat && onNextSelectedSeat && (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          data-testid="pov-prev-seat-btn"
+                          onClick={onPrevSelectedSeat}
+                          className="px-2 py-1.5 rounded-lg border border-white/20 hover:bg-white/10 text-white"
+                          title="Previous selected seat"
+                        >
+                          ←
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="pov-next-seat-btn"
+                          onClick={onNextSelectedSeat}
+                          className="px-2 py-1.5 rounded-lg border border-white/20 hover:bg-white/10 text-white"
+                          title="Next selected seat"
+                        >
+                          →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </div>
+        )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-            <div className="bg-white/5 rounded-lg p-2">
-              <div className="text-white/60">Stage Distance</div>
-              <div className="font-semibold text-white">{sightlineInfo.distanceMeters} m</div>
-            </div>
-            <div className="bg-white/5 rounded-lg p-2">
-              <div className="text-white/60">Viewing Angle</div>
-              <div className="font-semibold text-white">
-                {sightlineInfo.yawDeg}° / {sightlineInfo.pitchDeg}°
-              </div>
-            </div>
-            <div className="bg-white/5 rounded-lg p-2">
-              <div className="text-white/60">Stage Visibility</div>
-              <div className="font-semibold text-white">
-                {activeSeatObj.restricted_view ? "Partially Obstructed" : "Clear Sightline"}
-              </div>
-            </div>
-            <div className="bg-white/5 rounded-lg p-2">
-              <div className="text-white/60">Seat Photography</div>
-              <div className="font-semibold text-white">
-                {activeMedia?.kind !== "none" ? "Available" : "Unavailable (3D POV)"}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            {canAddInspected && onAddInspectedSeat && (
-              <button
-                type="button"
-                data-testid="pov-add-seat-btn"
-                onClick={() => onAddInspectedSeat(activeSeatObj)}
-                className="px-3.5 py-1.5 rounded-lg bg-[#C85A32] hover:bg-[#B24D28] text-white font-semibold"
-              >
-                Add This Seat
-              </button>
-            )}
-            {isInspectedSelected && onRemoveInspectedSeat && (
-              <button
-                type="button"
-                data-testid="pov-remove-seat-btn"
-                onClick={() => onRemoveInspectedSeat(activeSeatObj)}
-                className="px-3.5 py-1.5 rounded-lg bg-red-600/90 hover:bg-red-700 text-white font-semibold"
-              >
-                Remove Seat
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="pov-back-auditorium-btn"
-              onClick={resetCameraToFit}
-              className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium"
+        {/* Floating Zone Detail Window Over the Venue */}
+        {!activeSeatObj && inspectedZoneId && (() => {
+          const zone = viewer.zones.find((z) => z.id === inspectedZoneId);
+          if (!zone) return null;
+          const sec = sectionMap.get(zone.section_id);
+          const secInv = sectionInvMap.get(zone.section_id);
+          const avail = secInv?.available_capacity ?? zone.capacity;
+          return (
+            <div
+              data-testid="venueview-floating-zone-card"
+              className="absolute top-3 right-3 z-30 w-[min(320px,calc(100%-24px))] rounded-2xl bg-[#191817]/95 text-[#FAFAF7] p-4 space-y-3 text-xs shadow-2xl border border-white/15 backdrop-blur-md"
             >
-              Return to Auditorium
-            </button>
-            {selectedSeatIds.length > 1 && onPrevSelectedSeat && (
-              <button
-                type="button"
-                data-testid="pov-prev-seat-btn"
-                onClick={onPrevSelectedSeat}
-                className="px-3 py-1.5 rounded-lg border border-white/20 hover:bg-white/10 text-white"
-              >
-                Previous Selected Seat
-              </button>
-            )}
-            {selectedSeatIds.length > 1 && onNextSelectedSeat && (
-              <button
-                type="button"
-                data-testid="pov-next-seat-btn"
-                onClick={onNextSelectedSeat}
-                className="px-3 py-1.5 rounded-lg border border-white/20 hover:bg-white/10 text-white"
-              >
-                Next Selected Seat
-              </button>
-            )}
-            {selectedSeatIds.length >= 1 && onReviewSelectedSeats && (
-              <button
-                type="button"
-                data-testid="pov-review-seats-btn"
-                onClick={onReviewSelectedSeats}
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold ml-auto"
-              >
-                Review Selected Seats ({selectedSeatIds.length})
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-sky-300 font-semibold">
+                    {sec?.pricing_tier || "Standing / GA"} · {sec?.name || "Zone"}
+                  </div>
+                  <div className="text-sm font-bold text-white mt-0.5">{zone.name}</div>
+                  <div className="text-white/75 mt-0.5">
+                    {avail} of {secInv?.total_capacity ?? zone.capacity} spots available
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-sm text-amber-300">
+                    {viewer.pricing.is_free_booking
+                      ? "Free"
+                      : secInv?.price_amount
+                      ? `₹${secInv.price_amount}`
+                      : "—"}
+                  </span>
+                  {onClearInspectedZone && (
+                    <button
+                      type="button"
+                      aria-label="Close zone details"
+                      onClick={onClearInspectedZone}
+                      className="w-6 h-6 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center text-xs"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {onGaQuantityChange && (
+                <div className="flex items-center justify-between bg-white/5 rounded-lg px-3 py-2">
+                  <span className="text-white/80">Passes</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.min(10, Math.max(1, avail))}
+                    value={gaQuantity}
+                    onChange={(e) => onGaQuantityChange(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                    className="w-16 rounded bg-white/10 border border-white/20 px-2 py-1 text-center text-white font-semibold"
+                  />
+                </div>
+              )}
+
+              {onHoldZone && (
+                <button
+                  type="button"
+                  disabled={avail <= 0 || !viewer.pricing.is_bookable}
+                  onClick={() => onHoldZone(zone.section_id, gaQuantity)}
+                  className="w-full py-2 rounded-lg bg-[#C85A32] hover:bg-[#B24D28] text-white font-semibold disabled:opacity-40"
+                >
+                  {viewer.pricing.is_free_booking
+                    ? `Reserve ${gaQuantity} Free Pass(es)`
+                    : `Hold ${gaQuantity} Zone Pass(es) · ₹${(secInv?.price_amount || 0) * gaQuantity}`}
+                </button>
+              )}
+            </div>
+          );
+        })()}
+      </div>
     </div>
   );
 }

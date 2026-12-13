@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { api } from "@/services/api";
 import {
   EventSeatInventoryItem,
@@ -21,6 +22,9 @@ import { OutdoorExploreViewer } from "./OutdoorExploreViewer";
 
 interface VenueViewAudienceViewerProps {
   eventId: string;
+  immersive?: boolean;
+  eventTitle?: string;
+  backHref?: string;
   onHoldConfirmedForCheckout?: (hold: VenueViewHold, seatLabels: string[]) => void;
   onNoLayoutFallback?: () => void;
 }
@@ -39,6 +43,9 @@ const STATUS_STYLE: Record<
 
 export function VenueViewAudienceViewer({
   eventId,
+  immersive = false,
+  eventTitle,
+  backHref = "/dashboard/audience",
   onHoldConfirmedForCheckout,
   onNoLayoutFallback,
 }: VenueViewAudienceViewerProps) {
@@ -51,12 +58,13 @@ export function VenueViewAudienceViewer({
   const [isBusy, setIsBusy] = useState(false);
 
   const [activeLevelId, setActiveLevelId] = useState<string | "all">("all");
-  const [viewMode, setViewMode] = useState<"2d" | "3d" | "seat_view" | "outdoor">("2d");
+  const [viewMode, setViewMode] = useState<"2d" | "3d" | "seat_view" | "outdoor">("3d");
   const [returnViewMode, setReturnViewMode] = useState<"2d" | "3d">("2d");
   const [cameraMode, setCameraMode] = useState<"orbit" | "seat_pov">("orbit");
   const [activeSectionId, setActiveSectionId] = useState<string>("");
   const [selectedSeatIds, setSelectedSeatIds] = useState<string[]>([]);
   const [inspectedSeatId, setInspectedSeatId] = useState<string | null>(null);
+  const [inspectedZoneId, setInspectedZoneId] = useState<string | null>(null);
   const [isReviewOpen, setIsReviewOpen] = useState<boolean>(false);
   const [gaQuantity, setGaQuantity] = useState<number>(1);
   const [hoveredSeat, setHoveredSeat] = useState<{
@@ -171,10 +179,10 @@ export function VenueViewAudienceViewer({
     setStatusMsg(null);
     setReturnViewMode(viewMode === "2d" ? "2d" : "3d");
     setActiveSectionId(seat.section_id);
+    setInspectedZoneId(null);
     setInspectedSeatId(seat.id);
     setIsReviewOpen(false);
     setViewMode("3d");
-    setCameraMode("seat_pov");
   };
 
   // Stage B: Confirm adding the inspected seat and return to auditorium overview
@@ -243,7 +251,9 @@ export function VenueViewAudienceViewer({
     setStatusMsg(null);
     try {
       const secInv = secInvMap.get(activeSectionId);
-      const isReserved = secInv?.admission_type === "reserved_seating" || selectedSeatIds.length > 0;
+      const isReserved =
+        secInv?.admission_type === "reserved_seating" ||
+        (secInv?.admission_type !== "general_admission" && selectedSeatIds.length > 0);
       const idemKey = `hold-${eventId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const hold = await api.createEventSeatHold(eventId, {
         section_id: activeSectionId,
@@ -327,10 +337,54 @@ export function VenueViewAudienceViewer({
     (f) => activeLevelId === "all" || !f.level_id || f.level_id === activeLevelId
   );
 
+  const isImmersive3D = immersive && viewMode === "3d";
+
   return (
-    <div className="space-y-4">
+    <div className={isImmersive3D ? "w-full h-[100dvh] flex flex-col overflow-hidden bg-[#0c0e14]" : "space-y-4"}>
+      {/* Translucent Dark-Glass Top Navigation Bar (Immersive 3D Mode) */}
+      {isImmersive3D ? (
+        <header className="h-12 px-4 flex items-center justify-between gap-3 bg-[#111318]/90 border-b border-white/10 text-white backdrop-blur-md shrink-0 z-30">
+          <div className="flex items-center gap-3 min-w-0">
+            <Link
+              href={backHref}
+              className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white shrink-0"
+            >
+              ← Events
+            </Link>
+            <span className="text-xs font-bold tracking-wider uppercase text-amber-400 shrink-0">STAGE</span>
+            <span className="text-xs sm:text-sm font-semibold text-white/95 truncate">
+              {eventTitle || viewer.layout.name}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0 text-xs">
+            {viewer.levels.length > 0 && (
+              <select
+                aria-label="Filter by floor level"
+                value={activeLevelId}
+                onChange={(e) => setActiveLevelId(e.target.value)}
+                className="border border-white/20 rounded-lg px-2 py-1 bg-[#1b1f2a] text-white text-xs"
+              >
+                <option value="all">All Levels</option>
+                {viewer.levels.map((lvl) => (
+                  <option key={lvl.id} value={lvl.id}>
+                    {lvl.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              type="button"
+              onClick={() => setViewMode("2d")}
+              className="px-2.5 py-1 rounded-lg border border-white/20 bg-white/5 hover:bg-white/15 text-xs font-medium text-white"
+            >
+              2D Accessible
+            </button>
+          </div>
+        </header>
+      ) : null}
+
       {/* Live Status / Error Region */}
-      <div aria-live="polite">
+      <div aria-live="polite" className={isImmersive3D ? "px-4 pt-1 empty:hidden z-30" : ""}>
         {errorMsg && (
           <div role="alert" className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
             {errorMsg}
@@ -348,7 +402,8 @@ export function VenueViewAudienceViewer({
         )}
       </div>
 
-      {/* Availability Legend & Viewport Controls */}
+      {/* Availability Legend & Viewport Controls (Non-immersive / 2D fallback modes) */}
+      {!isImmersive3D && (
       <div className="flex flex-wrap items-center justify-between gap-2 bg-[#FAF8F4] border border-[#E8E5DC] rounded-xl p-2.5 text-xs">
         <div className="flex flex-wrap items-center gap-3">
           {(Object.keys(STATUS_STYLE) as SeatDisplayStatus[]).map((key) => (
@@ -451,7 +506,8 @@ export function VenueViewAudienceViewer({
           </button>
         </div>
       </div>
-
+      )}
+      {viewMode === "2d" && (
       <div className="px-3 py-2 rounded-lg bg-[#FAF8F4] border border-[#E8E5DC] text-xs text-[#4A463F] flex flex-wrap items-center justify-between gap-2">
         <span>Select an available seat to preview its view from the stage.</span>
         {selectedSeatIds.length > 0 && !activeHold && (
@@ -474,8 +530,7 @@ export function VenueViewAudienceViewer({
           </div>
         )}
       </div>
-
-      {/* Stage D: Ordered Selected Seats Review Interface */}
+      )}
       {isReviewOpen && selectedSeatIds.length > 0 && !activeHold && (
         <div
           data-testid="venueview-review-panel"
@@ -567,18 +622,55 @@ export function VenueViewAudienceViewer({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* 2D / 3D / Seat View / Outdoor Interactive Viewer */}
-        <div className={`${viewMode === "2d" ? "lg:col-span-7" : "lg:col-span-8"} space-y-2`}>
+      <div className={viewMode === "2d" ? "grid grid-cols-1 lg:grid-cols-12 gap-4 items-start" : isImmersive3D ? "flex-1 min-h-0 flex flex-col" : "space-y-3"}>
+        {/* Full-Screen Immersive 3D / Seat View / Outdoor / 2D Interactive Viewer */}
+        <div className={`${viewMode === "2d" ? "lg:col-span-7 space-y-2" : isImmersive3D ? "flex-1 min-h-0 relative" : "w-full space-y-2"}`}>
           {viewMode === "3d" ? (
             <VenueView3DViewer
               viewer={viewer}
+              immersive={isImmersive3D}
               selectedSeatIds={selectedSeatIds}
               inspectedSeatId={inspectedSeatId}
               cameraMode={cameraMode}
               activeSectionId={activeSectionId}
               activeLevelId={activeLevelId}
               onSeatClick={handleInspectSeat}
+              onZoneClick={(sectionId, zoneId) => {
+                setActiveSectionId(sectionId);
+                setSelectedSeatIds([]);
+                setInspectedSeatId(null);
+                setInspectedZoneId(zoneId);
+                setCameraMode("orbit");
+              }}
+              onClearInspectedSeat={() => {
+                setInspectedSeatId(null);
+                setCameraMode("orbit");
+              }}
+              onEnterSeatPov={() => setCameraMode("seat_pov")}
+              inspectedZoneId={inspectedZoneId}
+              onClearInspectedZone={() => setInspectedZoneId(null)}
+              gaQuantity={gaQuantity}
+              onGaQuantityChange={setGaQuantity}
+              onHoldZone={async (secId, qty) => {
+                setActiveSectionId(secId);
+                setGaQuantity(qty);
+                setIsBusy(true);
+                setErrorMsg(null);
+                try {
+                  const hold = await api.createEventSeatHold(eventId, {
+                    section_id: secId,
+                    quantity: qty,
+                    idempotency_key: `hold-${eventId}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                  });
+                  setInspectedZoneId(null);
+                  await loadViewer();
+                  setStatusMsg(`Held ${hold.quantity} pass(es) until ${new Date(hold.expires_at).toLocaleTimeString()}.`);
+                } catch (err: any) {
+                  setErrorMsg(err?.message || "Failed to hold zone passes.");
+                } finally {
+                  setIsBusy(false);
+                }
+              }}
               onExitPov={() => setCameraMode("orbit")}
               onAddInspectedSeat={handleAddInspectedSeat}
               onRemoveInspectedSeat={(s) => handleRemoveSeat(s.id)}
@@ -815,53 +907,244 @@ export function VenueViewAudienceViewer({
           )}
         </div>
 
-        {/* Right Side: Section Summary, Accessible Textual Seat Selector & Hold Summary */}
-        <div className={`${viewMode === "2d" ? "lg:col-span-5" : "lg:col-span-4"} space-y-3`}>
-          {/* Section Inventory Summary */}
-          <div className="bg-[#FAF8F4] border border-[#E8E5DC] rounded-xl p-3 space-y-2">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#6B655B]">
-              Sections & Availability
-            </h3>
-            <div className="space-y-1.5">
-              {viewer.sections.map((sec) => {
-                const inv = secInvMap.get(sec.id);
-                const isSel = sec.id === activeSectionId;
-                return (
+        {/* Compact Persistent Bottom Booking Summary Bar (3D Immersive Mode) */}
+        {viewMode !== "2d" && (
+          <div
+            data-testid="venueview-booking-summary-bar"
+            className={
+              isImmersive3D
+                ? "flex flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-[#111318]/92 text-white px-4 py-2.5 text-xs backdrop-blur-md shrink-0 z-30"
+                : "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2DDD2] bg-[#FAF8F4] px-4 py-2.5 text-xs shadow-xs"
+            }
+          >
+            {activeHold ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold border border-emerald-500/30">
+                    Active Hold: {activeHold.quantity} pass(es)
+                  </span>
+                  <span className="font-semibold">
+                    {Number(activeHold.total_amount) > 0 ? `₹${activeHold.total_amount}` : "Free RSVP (₹0.00)"}
+                  </span>
+                  <span className={isImmersive3D ? "text-white/65" : "text-[#6B655B]"}>
+                    Expires {new Date(activeHold.expires_at).toLocaleTimeString()}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 ml-auto">
+                  {onHoldConfirmedForCheckout && (
+                    <button
+                      type="button"
+                      onClick={handleProceedWithHold}
+                      className="px-4 py-1.5 rounded-lg font-semibold bg-emerald-600 text-white hover:bg-emerald-500"
+                    >
+                      Proceed to Checkout
+                    </button>
+                  )}
                   <button
-                    key={sec.id}
                     type="button"
-                    onClick={() => setActiveSectionId(sec.id)}
-                    aria-pressed={isSel}
-                    className={`w-full text-left p-2 rounded-lg border text-xs transition ${
-                      isSel
-                        ? "border-[#C85A32] bg-white shadow-2xs"
-                        : "border-[#E2DDD2] bg-white/60 hover:bg-white"
-                    }`}
+                    disabled={isBusy}
+                    onClick={() => handleReleaseHold(activeHold.id)}
+                    className={
+                      isImmersive3D
+                        ? "px-3 py-1.5 rounded-lg font-medium border border-white/20 bg-white/5 hover:bg-white/15 text-white"
+                        : "px-3 py-1.5 rounded-lg font-medium border border-[#D6CFC2] bg-white hover:bg-[#F4F2EC] text-[#191817]"
+                    }
                   >
-                    <div className="flex items-center justify-between font-semibold text-[#191817]">
-                      <span>
-                        {sec.name} ({sec.code})
-                      </span>
-                      <span>
-                        {viewer.pricing.is_free_booking
-                          ? "Free RSVP"
-                          : inv?.is_bookable
-                          ? `₹${inv.price_amount}`
-                          : "Unpriced"}
-                      </span>
-                    </div>
-                    {inv && (
-                      <div className="text-[11px] text-[#6B655B] mt-0.5 flex flex-wrap gap-2">
-                        <span>Total: {inv.total_capacity}</span>
-                        <span>Avail: {inv.available_capacity}</span>
-                        <span>Held: {inv.held_capacity}</span>
-                        <span>Booked: {inv.reserved_capacity}</span>
-                      </div>
-                    )}
+                    Release Hold
                   </button>
-                );
-              })}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span
+                    className={
+                      isImmersive3D
+                        ? "px-2.5 py-0.5 rounded-md bg-white/10 text-white/95 font-semibold border border-white/10"
+                        : "px-2 py-0.5 rounded bg-[#E8E5DC] text-[#191817] font-semibold"
+                    }
+                  >
+                    {viewer.event_model === "model_2_open_talent"
+                      ? "Model 2 · Free Admission"
+                      : viewer.event_model === "model_3_cause_driven"
+                      ? "Model 3 · Cause Driven"
+                      : "Model 1 (Commercial)"}
+                  </span>
+                  <span className={isImmersive3D ? "text-white/60" : "text-[#6B655B]"}>
+                    {viewer.event_model === "model_2_open_talent"
+                      ? "Free RSVP"
+                      : viewer.event_model === "model_3_cause_driven"
+                      ? "Free Admission · Voluntary Donations"
+                      : "70% Cause / 15% Performer / 15% Venue"}
+                  </span>
+                  {selectedSeatIds.length > 0 ? (
+                    <span className={isImmersive3D ? "text-amber-300 font-medium truncate max-w-[420px]" : "text-[#191817] font-medium truncate max-w-[420px]"}>
+                      {selectedSeatIds
+                        .map((id) => {
+                          const s = viewer.seats.find((x) => x.id === id);
+                          const inv = seatInvMap.get(id);
+                          if (!s) return id;
+                          return viewer.pricing.is_free_booking
+                            ? s.seat_code
+                            : `${s.seat_code} (₹${inv?.price_amount ?? 0})`;
+                        })
+                        .join(", ")}
+                    </span>
+                  ) : (
+                    <span className={isImmersive3D ? "text-white/70" : "text-[#6B655B]"}>
+                      Click any seat or standing zone in the venue to inspect and select tickets.
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-3 ml-auto">
+                  {selectedSeatIds.length > 0 && (
+                    <span className={isImmersive3D ? "font-bold text-white" : "font-bold text-[#191817]"}>
+                      {selectedSeatIds.length} Seat{selectedSeatIds.length > 1 ? "s" : ""} Selected ·{" "}
+                      {viewer.pricing.is_free_booking
+                        ? "₹0"
+                        : `₹${selectedSeatIds.reduce(
+                            (sum, id) => sum + Number(seatInvMap.get(id)?.price_amount ?? 0),
+                            0
+                          )}`}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isBusy || !viewer.pricing.is_bookable || selectedSeatIds.length === 0}
+                    onClick={handleHoldSelection}
+                    className="px-4 py-1.5 rounded-lg font-semibold bg-[#f59e0b] text-[#111318] hover:bg-[#fbbf24] disabled:opacity-40"
+                  >
+                    {viewer.pricing.is_free_booking ? "Confirm Free RSVP" : "Continue to Booking →"}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Right Side: Accessible 2D Fallback Sidebar (Shown ONLY in 2D Map Mode) */}
+        {viewMode === "2d" && (
+        <div className="lg:col-span-5 space-y-3">
+          {/* Grouped Level -> Section -> Category/Tier Inventory Summary */}
+          <div className="bg-[#FAF8F4] border border-[#E8E5DC] rounded-xl p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#6B655B]">
+                Levels, Sections & Tiers
+              </h3>
+              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#E8E5DC] text-[#191817]">
+                {viewer.event_model === "model_2_open_talent"
+                  ? "Model 2 · Free"
+                  : viewer.event_model === "model_3_cause_driven"
+                  ? "Model 3 · Free + Cause"
+                  : "Model 1 · Commercial"}
+              </span>
             </div>
+
+            {(() => {
+              const levelGroups: Array<{ id: string; name: string; sections: typeof viewer.sections }> = [];
+              const sortedLevels = [...viewer.levels].sort((a, b) => a.level_index - b.level_index);
+              const assignedIds = new Set<string>();
+              for (const lvl of sortedLevels) {
+                const secs = viewer.sections.filter((s) => s.level_id === lvl.id);
+                if (secs.length > 0) {
+                  secs.forEach((s) => assignedIds.add(s.id));
+                  levelGroups.push({ id: lvl.id, name: lvl.name, sections: secs });
+                }
+              }
+              const ungrouped = viewer.sections.filter((s) => !assignedIds.has(s.id));
+              if (ungrouped.length > 0) {
+                levelGroups.push({ id: "main", name: sortedLevels.length > 0 ? "Other Sections" : "Main Floor", sections: ungrouped });
+              }
+
+              return (
+                <div className="space-y-2.5">
+                  {levelGroups.map((grp) => (
+                    <div key={grp.id} className="space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wide text-[#6B655B] px-1">
+                        {grp.name}
+                      </div>
+                      <div className="space-y-1.5">
+                        {grp.sections.map((sec) => {
+                          const inv = secInvMap.get(sec.id);
+                          const isSel = sec.id === activeSectionId;
+                          const tierText = sec.pricing_tier || (sec.admission_type === "general_admission" ? "Standing / GA" : "Standard");
+                          const admissionText =
+                            inv?.admission_type === "general_admission"
+                              ? "GA / Standing"
+                              : "Assigned Seats";
+                          return (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => {
+                                setActiveSectionId(sec.id);
+                                if (sec.level_id) setActiveLevelId(sec.level_id);
+                                if (inv?.admission_type === "general_admission") {
+                                  setSelectedSeatIds([]);
+                                }
+                              }}
+                              aria-pressed={isSel}
+                              className={`w-full text-left p-2 rounded-lg border text-xs transition ${
+                                isSel
+                                  ? "border-[#C85A32] bg-white shadow-2xs"
+                                  : "border-[#E2DDD2] bg-white/60 hover:bg-white"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between font-semibold text-[#191817] gap-2">
+                                <span className="truncate">
+                                  {sec.name} ({sec.code})
+                                </span>
+                                <span className="shrink-0">
+                                  {viewer.pricing.is_free_booking
+                                    ? "Free RSVP"
+                                    : inv?.is_bookable
+                                    ? `₹${inv.price_amount}`
+                                    : "Unpriced"}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-[#6B655B] mt-0.5 flex flex-wrap items-center gap-1.5">
+                                <span className="px-1.5 py-0.2 rounded bg-[#F4F2EC] border border-[#E2DDD2] font-medium text-[#191817]">
+                                  {tierText}
+                                </span>
+                                <span>{admissionText}</span>
+                              </div>
+                              {inv && (
+                                <div className="text-[11px] text-[#6B655B] mt-1 flex flex-wrap gap-2">
+                                  <span>Total: {inv.total_capacity}</span>
+                                  <span>Avail: {inv.available_capacity}</span>
+                                  <span>Held: {inv.held_capacity}</span>
+                                  <span>Booked: {inv.reserved_capacity}</span>
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Model-Specific Admission & Allocation Notice */}
+          <div
+            data-testid="venueview-model-policy-notice"
+            className="rounded-xl border border-[#E2DDD2] bg-white px-3 py-2 text-[11px] text-[#4A463F]"
+          >
+            {viewer.event_model === "model_2_open_talent" ? (
+              <span>
+                <strong>Model 2 (Open Talent):</strong> Free admission (₹0.00). No paid ticket tiers; duplicate RSVP protection applies.
+              </span>
+            ) : viewer.event_model === "model_3_cause_driven" ? (
+              <span>
+                <strong>Model 3 (Cause-Driven):</strong> Free admission (₹0.00). Voluntary cause donations are separate and 100% allocated to the cause.
+              </span>
+            ) : (
+              <span>
+                <strong>Model 1 (Commercial):</strong> Tiered pricing · Simulated 70% Cause / 15% Performer / 15% Venue allocation.
+              </span>
+            )}
           </div>
 
           {/* Accessible Textual Seat / GA Selection */}
@@ -942,10 +1225,16 @@ export function VenueViewAudienceViewer({
                 className="w-full py-2 rounded-lg text-xs font-semibold bg-[#191817] text-white hover:bg-[#C85A32] disabled:opacity-40"
               >
                 {selectedSeatIds.length > 0
-                  ? `Continue to Booking (${selectedSeatIds.length} Seat${selectedSeatIds.length > 1 ? "s" : ""} · ₹${selectedSeatIds.reduce(
-                      (sum, id) => sum + Number(seatInvMap.get(id)?.price_amount ?? 0),
-                      0
-                    )})`
+                  ? viewer.pricing.is_free_booking
+                    ? `Confirm Free RSVP (${selectedSeatIds.length} Seat${selectedSeatIds.length > 1 ? "s" : ""})`
+                    : `Continue to Booking (${selectedSeatIds.length} Seat${selectedSeatIds.length > 1 ? "s" : ""} · ₹${selectedSeatIds.reduce(
+                        (sum, id) => sum + Number(seatInvMap.get(id)?.price_amount ?? 0),
+                        0
+                      )})`
+                  : activeSecInv?.admission_type !== "general_admission" && sectionSeats.length > 0
+                  ? "Select at least 1 seat to continue"
+                  : viewer.pricing.is_free_booking
+                  ? `Hold ${gaQuantity} Free RSVP Pass(es)`
                   : `Hold ${gaQuantity} GA Pass(es)`}
               </button>
             </div>
@@ -983,6 +1272,7 @@ export function VenueViewAudienceViewer({
             </div>
           )}
         </div>
+        )}
       </div>
     </div>
   );

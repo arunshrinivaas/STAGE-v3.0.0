@@ -64,7 +64,7 @@ class VenueViewHoldRecord(BaseModel):
 def resolve_event_pricing(event: EventRecord, section_price: Decimal | None = None) -> Dict[str, Any]:
     """Derive authoritative pricing and model-configuration bookability."""
     is_free = (
-        event.event_model == "model_2_open_talent"
+        event.event_model in ("model_2_open_talent", "model_3_cause_driven")
         or event.ticketing_type in ("free_rsvp", "open_walkin")
         or "free" in event.price_label.lower()
         or "open" in event.price_label.lower()
@@ -242,6 +242,7 @@ class VenueViewHoldService:
             pricing = resolve_event_pricing(event)
             return {
                 "event_id": event.id,
+                "event_model": event.event_model,
                 "has_venue_layout": False,
                 "layout": None,
                 "assets": [],
@@ -366,6 +367,7 @@ class VenueViewHoldService:
         default_pricing = resolve_event_pricing(event)
         return {
             "event_id": event.id,
+            "event_model": event.event_model,
             "has_venue_layout": True,
             "layout": layout,
             "assets": assets,
