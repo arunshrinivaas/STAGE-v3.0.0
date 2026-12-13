@@ -51,7 +51,6 @@ from app.services.pg_scheduling_engine import clamp_to_working_hours, validate_t
 logger = logging.getLogger("stage.comms")
 
 GMAIL_SCOPES = [
-    "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/gmail.readonly",
     "https://www.googleapis.com/auth/userinfo.email",
 ]
@@ -422,8 +421,19 @@ class GmailOAuthProvider:
             retryable=False,
         )
 
+    @staticmethod
+    def _is_non_placeholder_secret(value: str) -> bool:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            return False
+        lower = cleaned.lower()
+        return not any(
+            lower.startswith(p)
+            for p in ("your_", "replace_with_", "changeme", "placeholder")
+        )
+
     def is_configured(self) -> bool:
-        return bool(self.client_id and self.client_secret)
+        return self._is_non_placeholder_secret(self.client_id) and self._is_non_placeholder_secret(self.client_secret)
 
     def build_authorization_url(self, *, state: str, redirect_uri: str) -> str:
         if not self.is_configured():
@@ -1320,6 +1330,11 @@ class AutonomousCommsService:
             )
             assert failed is not None
             return failed
+        if "https://www.googleapis.com/auth/gmail.send" not in (acct.scopes_json or []):
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Connected Gmail account is read-only and lacks 'gmail.send' permission.",
+            )
 
         try:
             access_tok = await self._ensure_valid_access_token(acct)
@@ -1627,6 +1642,11 @@ class AutonomousCommsService:
             raise HTTPException(status_code=403, detail="Forbidden: You do not own this account.")
         if acct.status != "CONNECTED":
             raise HTTPException(status_code=400, detail=f"Account status is '{acct.status}', not CONNECTED.")
+        if "https://www.googleapis.com/auth/gmail.readonly" not in (acct.scopes_json or []):
+            raise HTTPException(
+                status_code=403,
+                detail="Forbidden: Connected Gmail account lacks 'gmail.readonly' permission.",
+            )
 
         try:
             access_tok = await self._ensure_valid_access_token(acct)
