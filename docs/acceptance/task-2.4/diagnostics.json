@@ -1,0 +1,361 @@
+{
+  "auth": {
+    "loginPageAccessible": true,
+    "navigatedAfterLogin": "http://localhost:3000/",
+    "urlAfterReload": "http://localhost:3000/"
+  },
+  "catalogue": {
+    "visibleCardCount": 15,
+    "sampleTitles": [
+      "Echoes of the Ghats: Sitar & Cello Dialogue",
+      "Shadows in Concrete: Contemporary Kathak",
+      "The Unspoken Monologues: Voices from the Margin",
+      "Verses for Sanity: Open Mic & Spoken Word Slam",
+      "Brass & Echoes: Sunset Promenade Fanfare",
+      "Midnight Raga & Ambient Synths",
+      "Sunday Courtyard Jam: Open Acoustic Cypher",
+      "Sitar for Schools: Charity Matinee",
+      "[Synthetic Validation Scenario] Unconfigured Model 1 Showcase",
+      "VV22C Concert 7284002f78",
+      "VV22C Live Concert nfx5zi51",
+      "VV22C Live Concert vj9g5szk"
+    ],
+    "layoutEvents": [
+      {
+        "id": "evt-01",
+        "title": "Echoes of the Ghats: Sitar & Cello Dialogue",
+        "venue_type": "Historic Brick Amphitheater",
+        "is_outdoor": true,
+        "seats": 164,
+        "zones": 1
+      },
+      {
+        "id": "evt-02",
+        "title": "Shadows in Concrete: Contemporary Kathak",
+        "venue_type": "Daylit Industrial Warehouse",
+        "is_outdoor": false,
+        "seats": 128,
+        "zones": 0
+      },
+      {
+        "id": "evt-03",
+        "title": "The Unspoken Monologues: Voices from the Margin",
+        "venue_type": "Daylit Industrial Warehouse",
+        "is_outdoor": false,
+        "seats": 128,
+        "zones": 0
+      },
+      {
+        "id": "evt-04",
+        "title": "Verses for Sanity: Open Mic & Spoken Word Slam",
+        "venue_type": "Intimate Underground Listening Room",
+        "is_outdoor": false,
+        "seats": 128,
+        "zones": 0
+      },
+      {
+        "id": "evt-05",
+        "title": "Brass & Echoes: Sunset Promenade Fanfare",
+        "venue_type": "Open-Air Terraced Courtyard",
+        "is_outdoor": true,
+        "seats": 0,
+        "zones": 1
+      },
+      {
+        "id": "evt-06",
+        "title": "Midnight Raga & Ambient Synths",
+        "venue_type": "Intimate Underground Listening Room",
+        "is_outdoor": false,
+        "seats": 128,
+        "zones": 0
+      },
+      {
+        "id": "evt-07",
+        "title": "Sunday Courtyard Jam: Open Acoustic Cypher",
+        "venue_type": "Open-Air Terraced Courtyard",
+        "is_outdoor": true,
+        "seats": 0,
+        "zones": 1
+      },
+      {
+        "id": "evt-08",
+        "title": "Sitar for Schools: Charity Matinee",
+        "venue_type": "Historic Brick Amphitheater",
+        "is_outdoor": true,
+        "seats": 164,
+        "zones": 1
+      },
+      {
+        "id": "evt-22c-e4aad862356b",
+        "title": "VV22C Concert 7284002f78",
+        "venue_type": "Concert Hall",
+        "is_outdoor": false,
+        "seats": 3,
+        "zones": 0
+      }
+    ]
+  },
+  "outdoor": {
+    "eventId": "evt-01",
+    "digitalTwinErrorVisible": false,
+    "seatCountAttr": "164",
+    "map2dVisible": true,
+    "outdoorExploreButtonVisible": true,
+    "controlsVisible": true,
+    "unavailableWarningShown": false
+  },
+  "seatInteraction": {
+    "floatingCardVisible": true,
+    "bottomBarVisible": false,
+    "bottomStripTextInOutdoor": ""
+  },
+  "indoor": {
+    "eventId": "evt-02",
+    "outdoorTabHidden": true,
+    "digitalTwinErrorVisible": false
+  },
+  "responsive": {
+    "1440x900": {
+      "horizontalOverflow": false
+    },
+    "1280x800": {
+      "horizontalOverflow": false
+    },
+    "768x1024": {
+      "horizontalOverflow": false
+    },
+    "390x844": {
+      "horizontalOverflow": false
+    }
+  },
+  "screenshots": [
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/01-login-success.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/02-event-catalogue.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/04-outdoor-3d.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/03-outdoor-2d.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/05-outdoor-explore-entrance.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/06-outdoor-explore-audience-floor.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/07-outdoor-explore-stage-front.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/08-outdoor-explore-overview.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/09-seat-hover.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/10-seat-card.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/11-seat-bottom-bar.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/13-responsive-1440x900.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/14-responsive-768x1024.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/15-responsive-390x844.png",
+    "/Users/arun/Documents/STAGE/STAGE v3.0.0/docs/acceptance/task-2.4/12-indoor-auditorium.png"
+  ],
+  "diagnostics": {
+    "consoleErrorsCount": 46,
+    "consoleErrors": [
+      "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+      "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+      "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+      "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+      "Failed to load resource: the server responded with a status of 503 (Service Unavailable)",
+      "Failed to load resource: the server responded with a status of 403 (Forbidden)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)",
+      "Failed to load resource: the server responded with a status of 500 (Internal Server Error)"
+    ],
+    "consoleWarningsCount": 20,
+    "pageErrors": [],
+    "failedRequests": [
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:8000/api/v3/bookings",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:8000/api/v3/contributions",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:8000/api/v3/bookings",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:8000/api/v3/notifications",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:8000/api/v3/contributions",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:8000/api/v3/notifications",
+        "status": 401
+      },
+      {
+        "url": "http://localhost:3000/_next/image",
+        "status": 500
+      },
+      {
+        "url": "http://localhost:3000/_next/image",
+        "status": 500
+      },
+      {
+        "url": "http://localhost:3000/_next/image",
+        "status": 500
+      },
+      {
+        "url": "http://localhost:3000/_next/image",
+        "status": 500
+      },
+      {
+        "url": "http://localhost:3000/_next/image",
+        "status": 500
+      },
+      {
+        "url": "http://localhost:3000/_next/image",
+        "status": 500
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:3000/_next/image",
+        "status": 500
+      },
+      {
+        "url": "http://localhost:3000/_next/image",
+        "status": 500
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/requests",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      },
+      {
+        "url": "http://localhost:8000/api/v3/users/me/settings",
+        "status": 503
+      },
+      {
+        "url": "http://localhost:8000/api/v3/talent/applications/my",
+        "status": 403
+      }
+    ]
+  }
+}
