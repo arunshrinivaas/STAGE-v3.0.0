@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 !**/.env.example
+!**/.env.office.example
 *.pem
 *.key
 *.p12
@@ -62,10 +63,15 @@ appendonlydir/
 kafka-logs/
 kraft-combined-logs/
 
-# Model caches
+# Model caches (anchored to root so frontend/public/assets/venueview/models/ stays tracked)
 .cache/
 huggingface/
-models/
+/models/
+
+# Office POC runtime PIDs & generated TS/Next metadata
+deployment/office-poc/.pids/
+**/tsconfig.tsbuildinfo
+**/next-env.d.ts
 
 # Logs and OS temporary files
 *.log

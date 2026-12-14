@@ -1,0 +1,28 @@
+{
+  "name": "STAGE-v3.0.0-macos-arm64-office-poc",
+  "version": "3.0.0",
+  "created_at": "2026-12-14T00:02:00+05:30",
+  "target_os": "macOS (verified on macOS 26.3)",
+  "target_arch": "arm64 (Apple Silicon)",
+  "execution_mode": "deterministic_data_mode",
+  "required_runtimes": {
+    "python": ">=3.12",
+    "nodejs": ">=20 (verified v24.20.0)",
+    "postgresql": ">=16 (alembic head 0023_sec_pairing_consent_ttl)"
+  },
+  "offline_model_cache": {
+    "model": "sentence-transformers/all-MiniLM-L6-v2",
+    "size_mb": 87,
+    "cache_env": "HF_HOME"
+  },
+  "excluded_items": [
+    ".env",
+    "*.db",
+    "*.sqlite*",
+    ".venv",
+    "node_modules",
+    ".next*",
+    "__pycache__",
+    ".git"
+  ]
+}

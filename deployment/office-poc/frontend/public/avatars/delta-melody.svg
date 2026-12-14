@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="Delta Melody Foundation Brand Avatar">
+  <defs>
+    <linearGradient id="bg-delta" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#064e3b"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="24" fill="url(#bg-delta)"/>
+  <polygon points="64,26 98,88 30,88" fill="none" stroke="#a7f3d0" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M44 74c8-10 14-10 20 0s12 10 20 0" fill="none" stroke="#fde68a" stroke-width="4" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 506" width="900" height="506">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1a191b"/>
+      <stop offset="100%" stop-color="#4a241b"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="40%" r="55%">
+      <stop offset="0%" stop-color="#c85a32" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#1a191b" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="900" height="506" fill="url(#bg)"/>
+  <rect width="900" height="506" fill="url(#glow)"/>
+  <g opacity="0.24" fill="none" stroke="#c85a32" stroke-width="3"><path d="M 100 450 Q 450 60 800 450"/><path d="M 180 450 Q 450 140 720 450"/><path d="M 260 450 Q 450 220 640 450"/></g>
+  <rect x="48" y="48" width="804" height="410" rx="18" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="1.5"/>
+  <text x="78" y="106" fill="#c85a32" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="16" font-weight="700" letter-spacing="3">CONTEMPORARY DANCE</text>
+  <text x="78" y="295" fill="#FAFAF7" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="44" font-weight="700">Shadows in Concrete</text>
+  <text x="78" y="338" fill="rgba(250,250,247,0.72)" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="18" font-weight="500">STAGE Live Performance Series</text>
+</svg>
