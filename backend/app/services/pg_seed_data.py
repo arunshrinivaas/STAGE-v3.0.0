@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.repositories.users import UserRepository
 from app.services.pg_venueview_service import VenueViewService
+from app.services.stadium_layout_generator import seed_large_capacity_venueview_events
 
 logger = logging.getLogger(__name__)
 
@@ -1235,4 +1236,17 @@ async def seed_postgres_synthetic_data(session: AsyncSession) -> Dict[str, Any]:
                         current_user=org_actor,
                     )
 
-    return {"seeded": True, "published_layout_id": existing_pub.id if existing_pub else None}
+    large_events: List[Dict[str, Any]] = []
+    if os.getenv("STAGE_SEED_LARGE_CAPACITY_EVENTS", "").strip().lower() == "true":
+        large_events = await seed_large_capacity_venueview_events(
+            session,
+            vv_service=vv_service,
+            org_actor=org_actor,
+            provider_actor=actor,
+        )
+
+    return {
+        "seeded": True,
+        "published_layout_id": existing_pub.id if existing_pub else None,
+        "large_capacity_events": large_events,
+    }

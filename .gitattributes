@@ -1,0 +1,4 @@
+frontend/public/assets/venueview/models/jacaranda_tree/jacaranda_tree.bin filter=lfs diff=lfs merge=lfs -text
+deployment/office-poc/frontend/public/assets/venueview/models/jacaranda_tree/jacaranda_tree.bin filter=lfs diff=lfs merge=lfs -text
+frontend/public/assets/venueview/models/tree_small_02/tree_small_02.bin filter=lfs diff=lfs merge=lfs -text
+deployment/office-poc/frontend/public/assets/venueview/models/tree_small_02/tree_small_02.bin filter=lfs diff=lfs merge=lfs -text

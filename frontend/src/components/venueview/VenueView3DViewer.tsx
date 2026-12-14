@@ -19,16 +19,22 @@ import {
   validateGlbAssetUri,
 } from "@/lib/venueview/spatial3d";
 import {
-  buildAuditoriumArchitecture,
-  createTheatreSeatFrameGeometry,
-  createTheatreSeatUpholsteryGeometry,
   normalizeSeatTier,
   SeatTierClass,
 } from "@/lib/venueview/auditorium3d";
 import {
-  classifyVenueEnvironment,
-  getEnvironmentSceneConfig,
-} from "@/lib/venueview/venueEnvironment";
+  getEnvironmentProfile,
+  resolvePlatformEnvironment,
+} from "@/lib/venueview/environmentResolver";
+import { buildOutdoorAmphitheatreScene } from "@/lib/venueview/amphitheatreBuilder";
+import { buildOutdoorStadiumScene } from "@/lib/venueview/stadiumBuilder";
+import {
+  clampOutdoorExplorePosition,
+  computeOutdoorExploreBounds,
+  deriveOutdoorExploreViewpoints,
+  OutdoorViewpoint,
+} from "@/lib/venueview/outdoorExploreViewpoints";
+import { buildIndoorAuditoriumScene } from "@/lib/venueview/cinemaAuditoriumBuilder";
 
 const TIER_AVAILABLE_COLORS: Record<SeatTierClass, number> = {
   vip: 0x991b1b, // Rich Crimson / Burgundy Velvet (VIP / Gold)
@@ -65,6 +71,7 @@ interface VenueView3DViewerProps {
   onGaQuantityChange?: (qty: number) => void;
   onHoldZone?: (sectionId: string, qty: number) => void;
   immersive?: boolean;
+  exploreMode?: "digital_twin" | "outdoor_explore";
   onExitPov: () => void;
   onAddInspectedSeat?: (seat: VenueSeat) => void;
   onRemoveInspectedSeat?: (seat: VenueSeat) => void;
@@ -103,6 +110,7 @@ export function VenueView3DViewer({
   onGaQuantityChange,
   onHoldZone,
   immersive = true,
+  exploreMode = "digital_twin",
   onExitPov,
   onAddInspectedSeat,
   onRemoveInspectedSeat,
@@ -119,8 +127,10 @@ export function VenueView3DViewer({
   const controlsRef = useRef<OrbitControls | null>(null);
   const instancedSeatsRef = useRef<THREE.InstancedMesh | null>(null);
   const instancedFramesRef = useRef<THREE.InstancedMesh | null>(null);
+  const gltfSeatMeshesRef = useRef<THREE.InstancedMesh[]>([]);
   const zoneMeshesRef = useRef<THREE.Mesh[]>([]);
   const visibleSeatsRef = useRef<VenueSeat[]>([]);
+  const [gltfSeatReadyTick, setGltfSeatReadyTick] = useState(0);
   const sightlineGroupRef = useRef<THREE.Group | null>(null);
   const camAnimRef = useRef<{
     startPos: THREE.Vector3;
@@ -135,6 +145,13 @@ export function VenueView3DViewer({
   const [assetStatus, setAssetStatus] = useState<"loading" | "loaded_glb" | "procedural" | "error">("procedural");
   const [assetMessage, setAssetMessage] = useState<string>("Architectural 3D Digital Twin built from published layout.");
   const [sightlineInfo, setSightlineInfo] = useState<SightlinePreview | null>(null);
+  const outdoorViewpoints = useMemo(() => deriveOutdoorExploreViewpoints(viewer), [viewer]);
+  const outdoorBounds = useMemo(() => computeOutdoorExploreBounds(viewer), [viewer]);
+  const [activeViewpointId, setActiveViewpointId] = useState<OutdoorViewpoint["id"]>("audience_floor");
+  const exploreModeRef = useRef(exploreMode);
+  useEffect(() => {
+    exploreModeRef.current = exploreMode;
+  }, [exploreMode]);
   const [hoveredInfo, setHoveredInfo] = useState<
     | {
         kind: "seat";
@@ -219,6 +236,58 @@ export function VenueView3DViewer({
     []
   );
 
+  const jumpToOutdoorViewpoint = useCallback(
+    (vp: OutdoorViewpoint) => {
+      setActiveViewpointId(vp.id);
+      const cam = cameraRef.current;
+      const ctrl = controlsRef.current;
+      const posVec = new THREE.Vector3(...vp.position);
+      const lookVec = new THREE.Vector3(...vp.lookAt);
+      const dir = lookVec.clone().sub(posVec).normalize();
+      const targetVec = vp.id === "overview" ? lookVec : posVec.clone().add(dir.multiplyScalar(0.45));
+      if (cam && ctrl) {
+        cam.fov = vp.id === "overview" ? 48 : 58;
+        cam.updateProjectionMatrix();
+        if (vp.id === "overview") {
+          ctrl.minDistance = 4;
+          ctrl.maxDistance = 160;
+          ctrl.enablePan = true;
+        } else {
+          ctrl.minDistance = 0.25;
+          ctrl.maxDistance = 0.7;
+          ctrl.enablePan = false;
+        }
+      }
+      animateCameraTo(posVec, targetVec, 650);
+    },
+    [animateCameraTo]
+  );
+
+  const moveOutdoorCamera = useCallback(
+    (forwardMeters: number, rightMeters: number) => {
+      const cam = cameraRef.current;
+      const ctrl = controlsRef.current;
+      if (!cam || !ctrl) return;
+      const forward = ctrl.target.clone().sub(cam.position);
+      forward.y = 0;
+      if (forward.lengthSq() < 1e-6) forward.set(0, 0, -1);
+      forward.normalize();
+      const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+      const delta = forward.multiplyScalar(forwardMeters).add(right.multiplyScalar(rightMeters));
+      const [nx, ny, nz] = clampOutdoorExplorePosition(
+        cam.position.x + delta.x,
+        cam.position.y,
+        cam.position.z + delta.z,
+        outdoorBounds
+      );
+      const actualDelta = new THREE.Vector3(nx - cam.position.x, ny - cam.position.y, nz - cam.position.z);
+      cam.position.add(actualDelta);
+      ctrl.target.add(actualDelta);
+      ctrl.update();
+    },
+    [outdoorBounds]
+  );
+
   const resetCameraToFit = useCallback(() => {
     const saved = savedOrbitPoseRef.current;
     if (cameraModeRef.current === "seat_pov" && saved) {
@@ -227,19 +296,32 @@ export function VenueView3DViewer({
       onExitPov();
       return;
     }
-    const w = Number(viewer.layout?.bounds_json?.width_m ?? 36);
-    const d = Number(viewer.layout?.bounds_json?.depth_m ?? 44);
-    animateCameraTo(
-      new THREE.Vector3(w * 0.22, Math.max(8.5, d * 0.26), d * 0.44),
-      new THREE.Vector3(0, 1.6, -2.5)
-    );
+    if (exploreModeRef.current === "outdoor_explore") {
+      const defaultVp =
+        outdoorViewpoints.find((v) => v.id === "audience_floor") || outdoorViewpoints[0];
+      if (defaultVp) {
+        jumpToOutdoorViewpoint(defaultVp);
+        onExitPov();
+        return;
+      }
+    }
+    const platformEnv = resolvePlatformEnvironment(viewer);
+    const profile = getEnvironmentProfile(platformEnv, viewer.seats.length);
+    const [cx, cy, cz] = profile.defaultCameraOffset;
+    const [tx, ty, tz] = profile.defaultTarget;
+    animateCameraTo(new THREE.Vector3(cx, cy, cz), new THREE.Vector3(tx, ty, tz));
     onExitPov();
-  }, [animateCameraTo, onExitPov, viewer.layout]);
+  }, [animateCameraTo, jumpToOutdoorViewpoint, onExitPov, outdoorViewpoints, viewer]);
 
   const zoomBy = useCallback((factor: number) => {
     const cam = cameraRef.current;
     const ctrl = controlsRef.current;
     if (!cam || !ctrl) return;
+    if (exploreModeRef.current === "outdoor_explore") {
+      cam.fov = THREE.MathUtils.clamp(cam.fov * factor, 28, 72);
+      cam.updateProjectionMatrix();
+      return;
+    }
     const offset = cam.position.clone().sub(ctrl.target);
     const nextLen = THREE.MathUtils.clamp(offset.length() * factor, ctrl.minDistance, ctrl.maxDistance);
     offset.setLength(nextLen);
@@ -330,12 +412,25 @@ export function VenueView3DViewer({
       }
     }
 
+    if (exploreMode === "outdoor_explore") {
+      setSightlineInfo(null);
+      ctrl.minPolarAngle = Math.PI * 0.14;
+      ctrl.maxPolarAngle = Math.PI * 0.88;
+      const vp =
+        outdoorViewpoints.find((v) => v.id === activeViewpointId) || outdoorViewpoints[0];
+      if (vp) {
+        jumpToOutdoorViewpoint(vp);
+      }
+      return;
+    }
+
     setSightlineInfo(null);
-    const w = Number(viewer.layout?.bounds_json?.width_m ?? 36);
-    const d = Number(viewer.layout?.bounds_json?.depth_m ?? 44);
+    const platformEnv = resolvePlatformEnvironment(viewer);
+    const profile = getEnvironmentProfile(platformEnv, viewer.seats.length);
+    ctrl.minPolarAngle = 0.05;
     ctrl.maxPolarAngle = Math.PI / 2 - 0.02;
     ctrl.minDistance = 3.2;
-    ctrl.maxDistance = Boolean(viewer.venue_meta?.is_outdoor) ? Math.max(w, d) * 1.8 : Math.min(d * 0.7, 26);
+    ctrl.maxDistance = profile.maxOrbitDistance;
     ctrl.enablePan = true;
     cam.fov = 46;
     cam.updateProjectionMatrix();
@@ -344,19 +439,56 @@ export function VenueView3DViewer({
       savedOrbitPoseRef.current = null;
       animateCameraTo(saved.pos, saved.target, 550);
     } else {
-      animateCameraTo(
-        new THREE.Vector3(w * 0.22, Math.max(8.5, d * 0.26), d * 0.44),
-        new THREE.Vector3(0, 1.6, -2.5),
-        550
-      );
+      const [cx, cy, cz] = profile.defaultCameraOffset;
+      const [tx, ty, tz] = profile.defaultTarget;
+      animateCameraTo(new THREE.Vector3(cx, cy, cz), new THREE.Vector3(tx, ty, tz), 550);
     }
     ctrl.update();
-  }, [cameraMode, inspectedSeatId, animateCameraTo, viewer.layout, viewer.seats, viewer.spatial_features]);
+  }, [cameraMode, exploreMode, inspectedSeatId, animateCameraTo, jumpToOutdoorViewpoint, outdoorViewpoints, viewer]);
+
+  // Keyboard WASD / Arrow navigation inside native 3D Outdoor Explore
+  useEffect(() => {
+    if (exploreMode !== "outdoor_explore" || typeof window === "undefined") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      const step = e.shiftKey ? 3.5 : 1.8;
+      switch (e.key.toLowerCase()) {
+        case "w":
+        case "arrowup":
+          e.preventDefault();
+          moveOutdoorCamera(step, 0);
+          break;
+        case "s":
+        case "arrowdown":
+          e.preventDefault();
+          moveOutdoorCamera(-step, 0);
+          break;
+        case "a":
+        case "arrowleft":
+          e.preventDefault();
+          moveOutdoorCamera(0, -step);
+          break;
+        case "d":
+        case "arrowright":
+          e.preventDefault();
+          moveOutdoorCamera(0, step);
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [exploreMode, moveOutdoorCamera]);
 
   // Build Three.js scene & two-tone instanced theatre chairs
   useEffect(() => {
     const container = containerRef.current;
-    if (!container || !viewer.layout) return;
+    if (!container) return;
+    if (!viewer.layout) {
+      setAssetStatus("error");
+      setAssetMessage("Published 3D layout metadata is missing for this event.");
+      return;
+    }
 
     let renderer: THREE.WebGLRenderer;
     try {
@@ -372,23 +504,23 @@ export function VenueView3DViewer({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    const envType = classifyVenueEnvironment(viewer);
-    const envConfig = getEnvironmentSceneConfig(envType);
+    const platformEnv = resolvePlatformEnvironment(viewer);
+    const profile = getEnvironmentProfile(platformEnv, viewer.seats.length);
 
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.24;
-    renderer.setClearColor(envConfig.skyColor);
+    renderer.toneMappingExposure = 1.22;
+    renderer.setClearColor(profile.isOutdoor ? 0xdbeafe : 0x12141b);
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(envConfig.skyColor);
-    scene.fog = new THREE.FogExp2(envConfig.fogColor, envConfig.isOutdoor ? 0.0032 : 0.0052);
 
-    const camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 600);
+    const camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 800);
     const boundsW = Number(viewer.layout.bounds_json?.width_m ?? 36);
     const boundsD = Number(viewer.layout.bounds_json?.depth_m ?? 44);
-    camera.position.set(boundsW * 0.22, Math.max(8.5, boundsD * 0.26), boundsD * 0.44);
+    const [cx, cy, cz] = profile.defaultCameraOffset;
+    const [tx, ty, tz] = profile.defaultTarget;
+    camera.position.set(cx, cy, cz);
     cameraRef.current = camera;
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -396,72 +528,14 @@ export function VenueView3DViewer({
     controls.dampingFactor = 0.08;
     controls.maxPolarAngle = Math.PI / 2 - 0.02;
     controls.minDistance = 3.2;
-    controls.maxDistance = envConfig.isOutdoor ? Math.max(boundsW, boundsD) * 1.8 : Math.min(boundsD * 0.7, 26);
-    controls.target.set(0, 1.6, -2.5);
+    controls.maxDistance = profile.maxOrbitDistance;
+    controls.target.set(tx, ty, tz);
     controls.update();
     controlsRef.current = controls;
 
-    // Environment-adaptive Lighting
-    const hemi = new THREE.HemisphereLight(envConfig.ambientColor, envConfig.groundColor, envConfig.ambientIntensity);
-    scene.add(hemi);
-
-    const keyLight = new THREE.DirectionalLight(envConfig.keyLightColor, envConfig.keyLightIntensity);
-    keyLight.position.set(16, 28, 20);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 2;
-    keyLight.shadow.camera.far = 120;
-    const dShadow = Math.max(boundsW, boundsD) * 0.6;
-    keyLight.shadow.camera.left = -dShadow;
-    keyLight.shadow.camera.right = dShadow;
-    keyLight.shadow.camera.top = dShadow;
-    keyLight.shadow.camera.bottom = -dShadow;
-    scene.add(keyLight);
-
-    const fillLight = new THREE.DirectionalLight(envConfig.fillLightColor, envConfig.fillLightIntensity);
-    fillLight.position.set(-18, 16, -14);
-    scene.add(fillLight);
-
     const disposables: Array<{ dispose: () => void }> = [];
-    const transform = viewer.layout.transform_json;
+    let isDisposed = false;
 
-    // 1. Optional GLB/GLTF model
-    const glbAsset = (viewer.assets || []).find(
-      (a) => a.format?.toLowerCase() === "glb" || a.format?.toLowerCase() === "gltf"
-    );
-    const assetCheck = validateGlbAssetUri(glbAsset);
-    let gltfGroup: THREE.Object3D | null = null;
-
-    if (assetCheck.isLoadable && assetCheck.resolvedUrl) {
-      setAssetStatus("loading");
-      setAssetMessage(`Loading 3D venue model (${glbAsset?.format.toUpperCase()})...`);
-      const loader = new GLTFLoader();
-      loader.load(
-        assetCheck.resolvedUrl,
-        (gltf) => {
-          gltfGroup = gltf.scene;
-          scene.add(gltf.scene);
-          setAssetStatus("loaded_glb");
-          setAssetMessage(`Loaded GLB/GLTF venue model (${glbAsset?.asset_version || "1.0.0"}).`);
-        },
-        undefined,
-        () => {
-          setAssetStatus("error");
-          setAssetMessage("GLB/GLTF asset failed to load; showing architectural 3D twin.");
-        }
-      );
-    } else {
-      setAssetStatus("procedural");
-      setAssetMessage(`3D ${envConfig.label} Digital Twin built from published layout.`);
-    }
-
-    // 2. Architectural Auditorium Geometry
-    buildAuditoriumArchitecture(scene, viewer, activeLevelId, activeSectionId, disposables);
-    zoneMeshesRef.current = scene.children.filter(
-      (obj): obj is THREE.Mesh => obj instanceof THREE.Mesh && Boolean(obj.userData?.zoneId)
-    );
-
-    // 3. Two-Tone Instanced Theatre Chairs (metallic frame + upholstered cushion/backrest)
     const visibleSections = viewer.sections.filter(
       (s) => activeLevelId === "all" || !s.level_id || s.level_id === activeLevelId
     );
@@ -469,75 +543,85 @@ export function VenueView3DViewer({
     const visibleSeats = viewer.seats.filter((s) => visibleSectionIds.has(s.section_id));
     visibleSeatsRef.current = visibleSeats;
 
-    if (visibleSeats.length > 0) {
-      const frameGeo = createTheatreSeatFrameGeometry("premium");
-      const frameMat = new THREE.MeshStandardMaterial({
-        color: 0x3b3532,
-        roughness: 0.42,
-        metalness: 0.55,
-      });
-      const frameInst = new THREE.InstancedMesh(frameGeo, frameMat, visibleSeats.length);
-      frameInst.castShadow = true;
-      frameInst.receiveShadow = true;
+    // Optional registered GLB/GLTF venue override
+    const glbAsset = (viewer.assets || []).find(
+      (a) => a.format?.toLowerCase() === "glb" || a.format?.toLowerCase() === "gltf"
+    );
+    const assetCheck = validateGlbAssetUri(glbAsset);
+    let gltfGroup: THREE.Object3D | null = null;
+    if (assetCheck.isLoadable && assetCheck.resolvedUrl) {
+      const loader = new GLTFLoader();
+      loader.load(
+        assetCheck.resolvedUrl,
+        (gltf) => {
+          gltfGroup = gltf.scene;
+          scene.add(gltf.scene);
+        },
+        undefined,
+        () => {}
+      );
+    }
 
-      const padGeo = createTheatreSeatUpholsteryGeometry("premium");
-      const padMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff,
-        roughness: 0.56,
-        metalness: 0.08,
-      });
-      const padInst = new THREE.InstancedMesh(padGeo, padMat, visibleSeats.length);
-      padInst.castShadow = true;
-      padInst.receiveShadow = true;
+    instancedFramesRef.current = null;
+    instancedSeatsRef.current = null;
+    gltfSeatMeshesRef.current = [];
+    setAssetStatus("loading");
+    setAssetMessage(`Loading CC0 GLTF & HDRI ${profile.label}...`);
 
-      const dummy = new THREE.Object3D();
-      const tmpColor = new THREE.Color();
-      visibleSeats.forEach((seat, idx) => {
-        const pos = canonicalToThree(seat.x_m, seat.y_m, seat.z_m, transform);
-        const yaw = computeSeatYawTowardStage(seat, viewer.spatial_features, transform);
-        const isSel = selectedSeatIdsRef.current.includes(seat.id);
-        const isInsp = inspectedSeatIdRef.current === seat.id;
-        const sec = sectionMap.get(seat.section_id);
-        const [sx, sy, sz] = TIER_SCALES[normalizeSeatTier(sec?.pricing_tier)];
-        const selBoost = isSel || isInsp ? 1.09 : 1.0;
-        dummy.position.set(pos.x, pos.y, pos.z);
-        dummy.rotation.set(0, THREE.MathUtils.degToRad(yaw), 0);
-        dummy.scale.set(sx * selBoost, sy * selBoost, sz * selBoost);
-        dummy.updateMatrix();
-        frameInst.setMatrixAt(idx, dummy.matrix);
-        padInst.setMatrixAt(idx, dummy.matrix);
+    const onBuilderReady = (seatMeshes: THREE.InstancedMesh[]) => {
+      gltfSeatMeshesRef.current = seatMeshes;
+      zoneMeshesRef.current = scene.children.filter(
+        (obj): obj is THREE.Mesh => obj instanceof THREE.Mesh && Boolean(obj.userData?.zoneId)
+      );
+      setAssetStatus("loaded_glb");
+      setAssetMessage(`3D ${profile.label} Simulator (Poly Haven CC0 GLTF + HDRI).`);
+      setGltfSeatReadyTick((t) => t + 1);
+    };
 
-        const inv = seatInvMapRef.current.get(seat.id);
-        if (isSel) {
-          tmpColor.setHex(SEAT_COLORS.selected_by_user);
-        } else if (isInsp) {
-          tmpColor.setHex(INSPECTING_HIGHLIGHT_COLOR);
-        } else {
-          const status: SeatDisplayStatus = inv?.display_status || "unavailable";
-          if (status === "available") {
-            const sec = sectionMap.get(seat.section_id);
-            tmpColor.setHex(getAvailableSeatColor(sec?.pricing_tier));
-          } else {
-            tmpColor.setHex(SEAT_COLORS[status]);
-          }
-        }
-        padInst.setColorAt(idx, tmpColor);
-      });
-      frameInst.instanceMatrix.needsUpdate = true;
-      padInst.instanceMatrix.needsUpdate = true;
-      if (padInst.instanceColor) padInst.instanceColor.needsUpdate = true;
-      frameInst.computeBoundingBox();
-      frameInst.computeBoundingSphere();
-      padInst.computeBoundingBox();
-      padInst.computeBoundingSphere();
+    const onBuilderError = (message: string) => {
+      if (isDisposed) return;
+      setAssetStatus("error");
+      setAssetMessage(message);
+    };
 
-      scene.add(frameInst, padInst);
-      instancedFramesRef.current = frameInst;
-      instancedSeatsRef.current = padInst;
-      disposables.push(frameGeo, frameMat, padGeo, padMat);
+    if (profile.rendererPipeline === "amphitheatre") {
+      buildOutdoorAmphitheatreScene(
+        renderer,
+        scene,
+        viewer,
+        visibleSeats,
+        activeLevelId,
+        activeSectionId,
+        disposables,
+        () => isDisposed,
+        onBuilderReady,
+        onBuilderError
+      );
+    } else if (profile.rendererPipeline === "stadium") {
+      buildOutdoorStadiumScene(
+        renderer,
+        scene,
+        viewer,
+        platformEnv,
+        visibleSeats,
+        disposables,
+        () => isDisposed,
+        onBuilderReady,
+        onBuilderError
+      );
     } else {
-      instancedFramesRef.current = null;
-      instancedSeatsRef.current = null;
+      buildIndoorAuditoriumScene(
+        renderer,
+        scene,
+        viewer,
+        platformEnv,
+        visibleSeats,
+        activeLevelId,
+        disposables,
+        () => isDisposed,
+        onBuilderReady,
+        onBuilderError
+      );
     }
 
     // Sightline group
@@ -561,6 +645,7 @@ export function VenueView3DViewer({
       clientY: number
     ): { kind: "seat"; seat: VenueSeat } | { kind: "zone"; zoneId: string; sectionId: string } | null => {
       const targets: THREE.Object3D[] = [];
+      for (const gm of gltfSeatMeshesRef.current) targets.push(gm);
       if (instancedSeatsRef.current) targets.push(instancedSeatsRef.current);
       if (instancedFramesRef.current) targets.push(instancedFramesRef.current);
       for (const zm of zoneMeshesRef.current) targets.push(zm);
@@ -573,7 +658,9 @@ export function VenueView3DViewer({
       if (hits.length > 0) {
         const hit = hits[0];
         if (typeof hit.instanceId === "number") {
-          const seat = visibleSeatsRef.current[hit.instanceId];
+          const seatIndices = hit.object?.userData?.seatIndices as number[] | undefined;
+          const globalIdx = Array.isArray(seatIndices) ? seatIndices[hit.instanceId] : hit.instanceId;
+          const seat = visibleSeatsRef.current[globalIdx];
           if (seat) return { kind: "seat", seat };
         }
         const zId = hit.object?.userData?.zoneId;
@@ -684,11 +771,12 @@ export function VenueView3DViewer({
         if (rawT >= 1) camAnimRef.current = null;
       }
       controls.update();
-      if (!envConfig.isOutdoor && cameraModeRef.current === "orbit") {
-        const halfW = Math.max(12.5, Math.max(24, boundsW) * 0.46) - 1.2;
-        const maxZ = Math.max(28, boundsD) * 0.5 + 4.4;
+      if (!profile.isOutdoor && cameraModeRef.current === "orbit") {
+        const halfW = Math.max(12.5, Math.max(24, boundsW) * 0.52) - 1.2;
+        const maxZ = Math.max(28, boundsD) * 0.5 + 5.0;
+        const maxY = Math.max(9.6, Number(viewer.layout?.bounds_json?.height_m ?? 12) - 1.5);
         camera.position.x = THREE.MathUtils.clamp(camera.position.x, -halfW, halfW);
-        camera.position.y = THREE.MathUtils.clamp(camera.position.y, 1.1, 9.6);
+        camera.position.y = THREE.MathUtils.clamp(camera.position.y, 1.1, maxY);
         camera.position.z = THREE.MathUtils.clamp(camera.position.z, -4.5, maxZ);
       }
       renderer.render(scene, camera);
@@ -696,6 +784,7 @@ export function VenueView3DViewer({
     animId = requestAnimationFrame(animate);
 
     return () => {
+      isDisposed = true;
       cancelAnimationFrame(animId);
       window.removeEventListener("resize", handleResize);
       resizeObserver?.disconnect();
@@ -720,14 +809,48 @@ export function VenueView3DViewer({
 
   // Lightweight instanced chair color & matrix update (no scene rebuild!)
   useEffect(() => {
+    const seats = visibleSeatsRef.current;
+    if (seats.length === 0 || !viewer.layout) return;
+
+    const tmpColor = new THREE.Color();
+    const resolveSeatColor = (seat: VenueSeat) => {
+      const isSel = selectedSeatIds.includes(seat.id);
+      const isInsp = inspectedSeatId === seat.id;
+      const inv = seatInvMap.get(seat.id);
+      if (isSel) return SEAT_COLORS.selected_by_user;
+      if (isInsp) return INSPECTING_HIGHLIGHT_COLOR;
+      if (hoveredSeatId === seat.id) return 0xfbbf24;
+      const status: SeatDisplayStatus = inv?.display_status || "unavailable";
+      if (status === "available") {
+        const sec = sectionMap.get(seat.section_id);
+        return getAvailableSeatColor(sec?.pricing_tier);
+      }
+      return SEAT_COLORS[status];
+    };
+
+    if (gltfSeatMeshesRef.current.length > 0) {
+      for (const inst of gltfSeatMeshesRef.current) {
+        const seatIndices = inst.userData?.seatIndices as number[] | undefined;
+        if (!Array.isArray(seatIndices)) continue;
+        if (inst.userData?.isTintable) {
+          seatIndices.forEach((globalIdx, localIdx) => {
+            const seat = seats[globalIdx];
+            if (!seat) return;
+            tmpColor.setHex(resolveSeatColor(seat));
+            inst.setColorAt(localIdx, tmpColor);
+          });
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        }
+      }
+      return;
+    }
+
     const padInst = instancedSeatsRef.current;
     const frameInst = instancedFramesRef.current;
-    const seats = visibleSeatsRef.current;
-    if (!padInst || !frameInst || seats.length === 0 || !viewer.layout) return;
+    if (!padInst || !frameInst) return;
 
     const transform = viewer.layout.transform_json;
     const dummy = new THREE.Object3D();
-    const tmpColor = new THREE.Color();
 
     seats.forEach((seat, idx) => {
       const pos = canonicalToThree(seat.x_m, seat.y_m, seat.z_m, transform);
@@ -737,29 +860,14 @@ export function VenueView3DViewer({
       const sec = sectionMap.get(seat.section_id);
       const [sx, sy, sz] = TIER_SCALES[normalizeSeatTier(sec?.pricing_tier)];
       const selBoost = isSel || isInsp ? 1.09 : 1.0;
-      dummy.position.set(pos.x, pos.y + (isSel || isInsp ? 0.07 : 0), pos.z);
+      dummy.position.set(pos.x, pos.y, pos.z);
       dummy.rotation.set(0, THREE.MathUtils.degToRad(yaw), 0);
       dummy.scale.set(sx * selBoost, sy * selBoost, sz * selBoost);
       dummy.updateMatrix();
       frameInst.setMatrixAt(idx, dummy.matrix);
       padInst.setMatrixAt(idx, dummy.matrix);
 
-      const inv = seatInvMap.get(seat.id);
-      if (isSel) {
-        tmpColor.setHex(SEAT_COLORS.selected_by_user);
-      } else if (isInsp) {
-        tmpColor.setHex(INSPECTING_HIGHLIGHT_COLOR);
-      } else if (hoveredSeatId === seat.id) {
-        tmpColor.setHex(0xfbbf24);
-      } else {
-        const status: SeatDisplayStatus = inv?.display_status || "unavailable";
-        if (status === "available") {
-          const sec = sectionMap.get(seat.section_id);
-          tmpColor.setHex(getAvailableSeatColor(sec?.pricing_tier));
-        } else {
-          tmpColor.setHex(SEAT_COLORS[status]);
-        }
-      }
+      tmpColor.setHex(resolveSeatColor(seat));
       padInst.setColorAt(idx, tmpColor);
     });
     frameInst.instanceMatrix.needsUpdate = true;
@@ -769,7 +877,7 @@ export function VenueView3DViewer({
     frameInst.computeBoundingSphere();
     padInst.computeBoundingBox();
     padInst.computeBoundingSphere();
-  }, [selectedSeatIds, inspectedSeatId, hoveredSeatId, seatInvMap, sectionMap, viewer.layout, viewer.spatial_features]);
+  }, [selectedSeatIds, inspectedSeatId, hoveredSeatId, gltfSeatReadyTick, seatInvMap, sectionMap, viewer.layout, viewer.spatial_features]);
 
   // Render visible sightline ray when inspecting seat POV
   useEffect(() => {
@@ -881,6 +989,17 @@ export function VenueView3DViewer({
         </div>
       )}
 
+      {/* Explicit 3D asset-loading error state (never silent fallback) */}
+      {assetStatus === "error" && (
+        <div
+          role="alert"
+          data-testid="venueview-3d-asset-error"
+          className="px-3 py-2 rounded-lg bg-red-950/90 border border-red-400/50 text-xs text-red-100"
+        >
+          {assetMessage || "3D venue GLTF/HDRI assets failed to load."}
+        </div>
+      )}
+
       {/* WebGL Canvas Container */}
       <div className={immersive ? "relative w-full h-full" : "relative"}>
         {/* Top-Center Compact Translucent Seat-Class Legend */}
@@ -959,6 +1078,70 @@ export function VenueView3DViewer({
             </button>
           )}
         </div>
+
+        {/* Native 3D Outdoor Explore Viewpoints & Touch/Keyboard Walk Controls */}
+        {exploreMode === "outdoor_explore" && (
+          <div
+            data-testid="outdoor-explore-controls"
+            className="absolute bottom-20 left-3 right-3 sm:right-auto z-20 flex flex-col gap-2 max-w-md pointer-events-auto"
+          >
+            <div className="flex flex-wrap gap-1.5 p-2 rounded-2xl bg-[#111318]/85 border border-white/15 backdrop-blur-md shadow-xl">
+              {outdoorViewpoints.map((vp) => {
+                const isActive = vp.id === activeViewpointId;
+                return (
+                  <button
+                    key={vp.id}
+                    type="button"
+                    data-testid={`outdoor-vp-${vp.id}`}
+                    onClick={() => jumpToOutdoorViewpoint(vp)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-medium transition-colors ${
+                      isActive
+                        ? "bg-[#C85A32] text-white"
+                        : "bg-white/10 text-white/85 hover:bg-white/20"
+                    }`}
+                  >
+                    {vp.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-[#111318]/80 border border-white/15 backdrop-blur-md text-[11px] text-white/85 w-fit">
+              <button
+                type="button"
+                aria-label="Move Forward"
+                onClick={() => moveOutdoorCamera(2.5, 0)}
+                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 font-semibold"
+              >
+                ↑
+              </button>
+              <button
+                type="button"
+                aria-label="Move Left"
+                onClick={() => moveOutdoorCamera(0, -2.5)}
+                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 font-semibold"
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                aria-label="Move Backward"
+                onClick={() => moveOutdoorCamera(-2.5, 0)}
+                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 font-semibold"
+              >
+                ↓
+              </button>
+              <button
+                type="button"
+                aria-label="Move Right"
+                onClick={() => moveOutdoorCamera(0, 2.5)}
+                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 font-semibold"
+              >
+                →
+              </button>
+              <span className="hidden sm:inline text-white/60 ml-1">Drag to look 360° · WASD/Arrows to walk</span>
+            </div>
+          </div>
+        )}
 
         <div
           ref={containerRef}

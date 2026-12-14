@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import Image from "next/image";
+import { VenueImage } from "@/components/ui/VenueImage";
 import { HeartIcon, ShieldCheckIcon, TicketIcon } from "@/components/ui/Icons";
 import { Badge } from "@/components/ui/Badge";
 import { SocialCause } from "@/types";
@@ -51,9 +51,11 @@ export function CausesSection({ causes, onSelectCause }: CausesSectionProps) {
                 <div>
                   {/* Cause Image Container */}
                   <div className="relative aspect-[16/9] overflow-hidden bg-[#191817]">
-                    <Image
+                    <VenueImage
                       src={cause.imageUrl}
                       alt={cause.title}
+                      venueId={cause.id}
+                      venueName={cause.title}
                       fill
                       className="object-cover transition-transform duration-500 group-hover:scale-105"
                       sizes="(max-width: 768px) 100vw, 50vw"

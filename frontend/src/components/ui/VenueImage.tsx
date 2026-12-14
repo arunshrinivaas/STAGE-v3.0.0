@@ -133,10 +133,20 @@ export function VenueImage({
     }
   }, [src, fallbackUrl]);
 
+const LOCAL_EVENT_FALLBACKS: string[] = [
+  "/images/events/evt-01-sitar-cello.svg",
+  "/images/events/evt-02-kathak.svg",
+  "/images/events/evt-03-monologues.svg",
+  "/images/events/evt-04-spoken-word.svg",
+  "/images/events/evt-05-brass-fanfare.svg",
+  "/images/events/evt-06-midnight-raga.svg",
+];
+
   const handleError = () => {
     if (!hasError) {
       setHasError(true);
-      setCurrentSrc(fallbackUrl);
+      const localIdx = Math.abs((venueId || venueName || "stage").length) % LOCAL_EVENT_FALLBACKS.length;
+      setCurrentSrc(LOCAL_EVENT_FALLBACKS[localIdx]);
     }
   };
 

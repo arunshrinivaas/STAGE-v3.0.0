@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import Image from "next/image";
+import { VenueImage } from "@/components/ui/VenueImage";
 import { ArrowRightIcon, CalendarIcon, MapPinIcon, SparklesIcon } from "@/components/ui/Icons";
 import { Badge } from "@/components/ui/Badge";
 import { STATS } from "@/data/mockData";
@@ -93,9 +93,11 @@ export function HeroSection({
             <div className="relative mx-auto max-w-md lg:max-w-none">
               {/* Primary Visual with Frame */}
               <div className="relative rounded-2xl overflow-hidden aspect-[4/5] min-h-[300px] w-full shadow-xl border border-[#E8E5DC] bg-gradient-to-br from-[#2C2420] via-[#191817] to-[#4A2B1F]">
-                <Image
+                <VenueImage
                   src="https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=1200&auto=format&fit=crop&q=85"
                   alt="Live dramatic stage performance in an amphitheater"
+                  venueId="hero-stage"
+                  venueName="Curated Live Series"
                   fill
                   priority
                   loading="eager"

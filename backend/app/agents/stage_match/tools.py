@@ -177,28 +177,21 @@ def get_stage_details(venue_id: str) -> Dict[str, Any]:
             "is_demonstration": bool(row["is_demonstration"]),
         }
 
-def calculate_match_score(
-    venue_id: str,
+def score_venue_compatibility(
+    venue: Dict[str, Any],
+    *,
     city: str,
     expected_audience: int,
     art_form: str,
     budget: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Calculate a deterministic compatibility score (0-100%) between a performance requirement and a venue.
+    """Pure deterministic 5-dimension StageMatch venue-compatibility scorer (database-agnostic).
 
-    Args:
-        venue_id: The venue ID to evaluate.
-        city: Preferred city for the performance.
-        expected_audience: Anticipated attendee count.
-        art_form: Genre or art form of the performance (e.g. 'Music', 'Theatre', 'Dance').
-        budget: Optional artist/performance budget.
-
-    Returns:
-        Structured evaluation with total_score, breakdown across dimensions, rationale, and recommended next steps.
+    Accepts a venue dictionary from SQLite or PostgreSQL and evaluates location, capacity,
+    art form, budget, and availability (total 0-100).
     """
-    venue = get_stage_details(venue_id)
-    if "error" in venue:
-        return {"error": venue["error"], "total_score": 0}
+    if not venue or "error" in venue:
+        return {"error": (venue or {}).get("error", "Invalid venue record"), "total_score": 0}
 
     # Dimension 1: Location Compatibility (max 25 pts)
     venue_city = venue.get("city", "").lower()
@@ -300,6 +293,24 @@ def calculate_match_score(
             "Consider adjusting expected audience size or checking adjacent neighborhoods."
         ]
     }
+
+
+def calculate_match_score(
+    venue_id: str,
+    city: str,
+    expected_audience: int,
+    art_form: str,
+    budget: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Calculate a deterministic compatibility score (0-100%) between a performance requirement and a venue."""
+    venue = get_stage_details(venue_id)
+    return score_venue_compatibility(
+        venue,
+        city=city,
+        expected_audience=expected_audience,
+        art_form=art_form,
+        budget=budget,
+    )
 
 def get_performer_requests(performer_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Retrieve existing performance proposals submitted by performers.

@@ -18,7 +18,10 @@ import {
 } from "@/lib/venueview/coordinates";
 import { VenueView3DViewer } from "./VenueView3DViewer";
 import { SeatViewExplorer } from "./SeatViewExplorer";
-import { OutdoorExploreViewer } from "./OutdoorExploreViewer";
+import {
+  getEnvironmentProfile,
+  resolvePlatformEnvironment,
+} from "@/lib/venueview/environmentResolver";
 
 interface VenueViewAudienceViewerProps {
   eventId: string;
@@ -87,6 +90,11 @@ export function VenueViewAudienceViewer({
     origPanY: number;
   } | null>(null);
 
+  const onNoLayoutFallbackRef = useRef(onNoLayoutFallback);
+  useEffect(() => {
+    onNoLayoutFallbackRef.current = onNoLayoutFallback;
+  }, [onNoLayoutFallback]);
+
   const loadViewer = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
@@ -94,7 +102,9 @@ export function VenueViewAudienceViewer({
       const data = await api.getEventVenueViewer(eventId);
       setViewer(data);
       if (!data.has_venue_layout) {
-        onNoLayoutFallback?.();
+        onNoLayoutFallbackRef.current?.();
+      } else if (!data.layout) {
+        setErrorMsg("Published venue layout metadata is missing for this event.");
       } else {
         if (data.sections.length > 0) {
           setActiveSectionId((prev) =>
@@ -122,7 +132,7 @@ export function VenueViewAudienceViewer({
     } finally {
       setLoading(false);
     }
-  }, [eventId, onNoLayoutFallback]);
+  }, [eventId]);
 
   useEffect(() => {
     loadViewer();
@@ -321,11 +331,12 @@ export function VenueViewAudienceViewer({
       ? viewer.seats.find((s) => s.id === selectedSeatIds[selectedSeatIds.length - 1])
       : null) ||
     null;
+  const resolvedEnv = resolvePlatformEnvironment(viewer);
+  const envProfile = getEnvironmentProfile(resolvedEnv, viewer.seats.length);
   const showOutdoorTab =
+    envProfile.isOutdoor ||
     Boolean(viewer.venue_meta?.is_outdoor) ||
-    (viewer.assets || []).some(
-      (a) => a.asset_type === "outdoor_panorama_360" || a.asset_type === "street_view_ref"
-    );
+    (viewer.assets || []).some((a) => a.asset_type === "outdoor_panorama_360");
   const sectionSeats = viewer.seats.filter((s) => s.section_id === activeSection?.id);
   const visibleSections = viewer.sections.filter(
     (s) => activeLevelId === "all" || !s.level_id || s.level_id === activeLevelId
@@ -337,14 +348,14 @@ export function VenueViewAudienceViewer({
     (f) => activeLevelId === "all" || !f.level_id || f.level_id === activeLevelId
   );
 
-  const isImmersive3D = immersive && viewMode === "3d";
+  const isImmersive3D = immersive && (viewMode === "3d" || viewMode === "outdoor");
 
   return (
     <div className={isImmersive3D ? "w-full h-[100dvh] flex flex-col overflow-hidden bg-[#0c0e14]" : "space-y-4"}>
-      {/* Translucent Dark-Glass Top Navigation Bar (Immersive 3D Mode) */}
+      {/* Translucent Dark-Glass Top Navigation Bar (Immersive 3D & Outdoor Explore Modes) */}
       {isImmersive3D ? (
-        <header className="h-12 px-4 flex items-center justify-between gap-3 bg-[#111318]/90 border-b border-white/10 text-white backdrop-blur-md shrink-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="min-h-12 py-1.5 px-3 sm:px-4 flex flex-wrap items-center justify-between gap-2 bg-[#111318]/90 border-b border-white/10 text-white backdrop-blur-md shrink-0 z-30">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <Link
               href={backHref}
               className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white shrink-0"
@@ -352,17 +363,52 @@ export function VenueViewAudienceViewer({
               ← Events
             </Link>
             <span className="text-xs font-bold tracking-wider uppercase text-amber-400 shrink-0">STAGE</span>
-            <span className="text-xs sm:text-sm font-semibold text-white/95 truncate">
+            <span className="text-xs sm:text-sm font-semibold text-white/95 truncate max-w-[180px] sm:max-w-xs md:max-w-md">
               {eventTitle || viewer.layout.name}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-full text-[11px] sm:text-xs">
+            <div className="inline-flex rounded-lg border border-white/20 bg-white/5 overflow-hidden" role="group" aria-label="View mode">
+              <button
+                type="button"
+                aria-pressed={viewMode === "3d"}
+                onClick={() => setViewMode("3d")}
+                className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium ${
+                  viewMode === "3d" ? "bg-[#C85A32] text-white" : "text-white/80 hover:bg-white/10"
+                }`}
+              >
+                3D Digital Twin
+              </button>
+              {showOutdoorTab && (
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "outdoor"}
+                  onClick={() => {
+                    setCameraMode("orbit");
+                    setViewMode("outdoor");
+                  }}
+                  className={`px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium ${
+                    viewMode === "outdoor" ? "bg-[#C85A32] text-white" : "text-white/80 hover:bg-white/10"
+                  }`}
+                >
+                  Outdoor Explore
+                </button>
+              )}
+              <button
+                type="button"
+                aria-pressed={false}
+                onClick={() => setViewMode("2d")}
+                className="px-2 sm:px-2.5 py-1 text-[11px] sm:text-xs font-medium text-white/80 hover:bg-white/10"
+              >
+                2D Map
+              </button>
+            </div>
             {viewer.levels.length > 0 && (
               <select
                 aria-label="Filter by floor level"
                 value={activeLevelId}
                 onChange={(e) => setActiveLevelId(e.target.value)}
-                className="border border-white/20 rounded-lg px-2 py-1 bg-[#1b1f2a] text-white text-xs"
+                className="border border-white/20 rounded-lg px-1.5 sm:px-2 py-1 bg-[#1b1f2a] text-white text-[11px] sm:text-xs max-w-[120px]"
               >
                 <option value="all">All Levels</option>
                 {viewer.levels.map((lvl) => (
@@ -372,13 +418,6 @@ export function VenueViewAudienceViewer({
                 ))}
               </select>
             )}
-            <button
-              type="button"
-              onClick={() => setViewMode("2d")}
-              className="px-2.5 py-1 rounded-lg border border-white/20 bg-white/5 hover:bg-white/15 text-xs font-medium text-white"
-            >
-              2D Accessible
-            </button>
           </div>
         </header>
       ) : null}
@@ -625,10 +664,11 @@ export function VenueViewAudienceViewer({
       <div className={viewMode === "2d" ? "grid grid-cols-1 lg:grid-cols-12 gap-4 items-start" : isImmersive3D ? "flex-1 min-h-0 flex flex-col" : "space-y-3"}>
         {/* Full-Screen Immersive 3D / Seat View / Outdoor / 2D Interactive Viewer */}
         <div className={`${viewMode === "2d" ? "lg:col-span-7 space-y-2" : isImmersive3D ? "flex-1 min-h-0 relative" : "w-full space-y-2"}`}>
-          {viewMode === "3d" ? (
+          {viewMode === "3d" || viewMode === "outdoor" ? (
             <VenueView3DViewer
               viewer={viewer}
               immersive={isImmersive3D}
+              exploreMode={viewMode === "outdoor" ? "outdoor_explore" : "digital_twin"}
               selectedSeatIds={selectedSeatIds}
               inspectedSeatId={inspectedSeatId}
               cameraMode={cameraMode}
@@ -699,12 +739,6 @@ export function VenueViewAudienceViewer({
                 setCameraMode("orbit");
                 setViewMode("2d");
               }}
-            />
-          ) : viewMode === "outdoor" ? (
-            <OutdoorExploreViewer
-              viewer={viewer}
-              onSwitchTo3D={() => setViewMode("3d")}
-              onSwitchTo2D={() => setViewMode("2d")}
             />
           ) : (
           <div ref={canvasContainerRef} className="relative w-full h-[clamp(300px,45vh,420px)] bg-white border border-[#E2DDD2] rounded-xl overflow-hidden select-none">
@@ -878,6 +912,8 @@ export function VenueViewAudienceViewer({
                     className={style.selectable ? "cursor-pointer" : "cursor-not-allowed"}
                   >
                     <circle
+                      data-status={status}
+                      data-seat-id={seat.id}
                       cx={0}
                       cy={0}
                       r={r}

@@ -204,9 +204,12 @@ test("VenueView3DViewer uses InstancedMesh and realistic seat geometry instead o
   const archSrc = fs.readFileSync(path.resolve("src/lib/venueview/auditorium3d.ts"), "utf8");
   assert.ok(viewerSrc.includes("THREE.InstancedMesh"), "Expected InstancedMesh for scalable seat rendering");
   assert.ok(
-    viewerSrc.includes("createTheatreSeatFrameGeometry") &&
-      viewerSrc.includes("createTheatreSeatUpholsteryGeometry"),
-    "Expected two-tone recognizable theatre seat geometry"
+    (viewerSrc.includes("buildOutdoorAmphitheatreScene") &&
+      viewerSrc.includes("buildOutdoorStadiumScene") &&
+      viewerSrc.includes("buildIndoorAuditoriumScene")) ||
+      (viewerSrc.includes("createTheatreSeatFrameGeometry") &&
+        viewerSrc.includes("createTheatreSeatUpholsteryGeometry")),
+    "Expected GLTF/HDRI or multi-part theatre seat geometry"
   );
   assert.ok(archSrc.includes("mergeGeometries"), "Expected merged multi-part seat geometry");
   assert.ok(!viewerSrc.includes("new THREE.BoxGeometry(0.48, 0.45, 0.48)"), "Plain cube seats must be removed");

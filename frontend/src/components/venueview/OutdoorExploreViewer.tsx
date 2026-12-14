@@ -4,6 +4,7 @@ import React, { useMemo, useState } from "react";
 import { EventVenueViewerData } from "@/types";
 import { resolveOutdoorExploreAssets } from "@/lib/venueview/spatial3d";
 import { Panorama360Canvas } from "./Panorama360Canvas";
+import { VenueView3DViewer } from "./VenueView3DViewer";
 
 interface OutdoorExploreViewerProps {
   viewer: EventVenueViewerData;
@@ -158,22 +159,19 @@ export function OutdoorExploreViewer({
           />
         </div>
       ) : (
-        <div
-          data-testid="outdoor-explore-unavailable"
-          className="rounded-xl border border-amber-200 bg-amber-50 p-5 space-y-2 text-xs text-amber-950"
-        >
-          <div className="font-semibold text-sm">Outdoor 360° / Street View Imagery Unavailable</div>
-          <p>
-            No authorized <code>outdoor_panorama_360</code> assets are registered for this venue, and{" "}
-            {mapsApiKey
-              ? "no Street View coordinates are configured."
-              : "NEXT_PUBLIC_GOOGLE_MAPS_API_KEY is not configured."}
-          </p>
-          <p className="text-amber-900">
-            STAGE does not fabricate Street View imagery. Use the <strong>3D Venue Twin</strong> or{" "}
-            <strong>2D Map</strong> to inspect the published outdoor layout and select seats/zones.
-          </p>
-        </div>
+        <VenueView3DViewer
+          viewer={viewer}
+          immersive={false}
+          exploreMode="outdoor_explore"
+          selectedSeatIds={[]}
+          inspectedSeatId={null}
+          cameraMode="orbit"
+          activeSectionId={viewer.sections[0]?.id || ""}
+          activeLevelId="all"
+          onSeatClick={() => {}}
+          onExitPov={() => {}}
+          onFallbackTo2D={onSwitchTo2D}
+        />
       )}
     </div>
   );

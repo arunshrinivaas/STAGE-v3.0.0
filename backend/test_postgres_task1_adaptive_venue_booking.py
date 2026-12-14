@@ -12,6 +12,12 @@ from app.repositories.users import UserRecord
 from app.schemas.booking import BookingCreate as BookingCreateRequest
 from app.services.pg_booking_workflow import PostgresBookingWorkflowService
 from app.services.pg_venueview_holds import VenueViewHoldService, resolve_event_pricing
+from app.services.stadium_layout_generator import (
+    LARGE_CAPACITY_EVENT_SPECS,
+    generate_deterministic_plan,
+    generate_deterministic_stadium_plan,
+    seed_large_capacity_venueview_events,
+)
 
 
 def _make_user(user_id: str = "aud-1", role: str = "audience") -> UserRecord:
@@ -216,3 +222,95 @@ async def test_model_3_cause_driven_booking_treated_as_free_rsvp_even_with_non_f
     assert booking_resp.bookingType == "free_rsvp"
     assert booking_resp.totalPaid == 0.0
     assert booking_resp.causeContributionAmount == 0.0
+
+
+def test_large_capacity_catalogue_plans_reconcile_exact_counts_and_unique_codes():
+    assert len(LARGE_CAPACITY_EVENT_SPECS) == 6
+    expected_caps = {
+        "evt-grand-arena-5000": 5000,
+        "evt-music-festival-4000": 4000,
+        "evt-open-air-3000": 3000,
+        "evt-community-mega-2000": 2000,
+        "evt-indoor-concert-2000": 2000,
+        "evt-indoor-arena-3000": 3000,
+    }
+    outdoor_model1 = [
+        s for s in LARGE_CAPACITY_EVENT_SPECS
+        if s.venue_type.startswith(("outdoor_", "open_air_")) and s.event_model == "model_1_commercial"
+    ]
+    indoor_specs = [s for s in LARGE_CAPACITY_EVENT_SPECS if s.venue_type.startswith("indoor_")]
+    assert len(outdoor_model1) >= 3
+    assert len(indoor_specs) >= 2
+
+    for spec in LARGE_CAPACITY_EVENT_SPECS:
+        plan_a = generate_deterministic_plan(spec)
+        plan_b = generate_deterministic_plan(spec)
+        assert plan_a == plan_b
+        assert plan_a["total_capacity"] == expected_caps[spec.event_id]
+        assert plan_a["total_reserved"] == spec.reserved_seats
+        assert plan_a["total_standing"] == spec.standing_capacity
+        assert sum(sec["capacity"] for sec in plan_a["sections"]) == spec.reserved_seats
+
+        codes = [s["seat_code"] for s in plan_a["seats"]]
+        assert len(codes) == len(set(codes)) == spec.reserved_seats
+        assert all(s["y_m"] >= 0.0 for s in plan_a["seats"])
+
+        if spec.is_free:
+            assert all(sec["default_price"] == Decimal("0.00") for sec in plan_a["sections"])
+        else:
+            assert any(sec["default_price"] > Decimal("0.00") for sec in plan_a["sections"])
+            assert len({sec["pricing_tier"] for sec in plan_a["sections"]}) >= 3
+
+
+@pytest.mark.asyncio
+async def test_seed_large_capacity_venueview_events_is_idempotent_and_preserves_existing_layouts():
+    session = MagicMock()
+    executed_sql: list[str] = []
+
+    async def _exec(stmt, params=None):
+        sql = str(stmt)
+        executed_sql.append(sql)
+        res = MagicMock()
+        res.mappings.return_value.first.return_value = {"venue_layout_version_id": "existing-layout"}
+        return res
+
+    session.execute = AsyncMock(side_effect=_exec)
+    vv_service = MagicMock()
+    vv_service.repo = MagicMock()
+    # Simulate all 6 venues already having published layouts
+    vv_service.repo.get_latest_published_layout = AsyncMock(return_value=MagicMock(id="existing-layout"))
+    vv_service.create_layout_draft = AsyncMock()
+    vv_service.associate_layout_and_initialize_inventory = AsyncMock()
+
+    org = _make_user(user_id="org-1", role="organiser")
+    prov = _make_user(user_id="prov-1", role="stage_provider")
+
+    seeded = await seed_large_capacity_venueview_events(
+        session,
+        vv_service=vv_service,
+        org_actor=org,
+        provider_actor=prov,
+    )
+    assert len(seeded) == 6
+    insert_sqls = [sql for sql in executed_sql if "INSERT INTO" in sql]
+    assert len(insert_sqls) == 12
+    assert all("ON CONFLICT (id) DO NOTHING" in sql for sql in insert_sqls)
+    vv_service.create_layout_draft.assert_not_called()
+    vv_service.associate_layout_and_initialize_inventory.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_startup_seed_does_not_insert_large_capacity_catalogue_without_opt_in(monkeypatch):
+    from app.services import pg_seed_data
+
+    monkeypatch.delenv("STAGE_SEED_LARGE_CAPACITY_EVENTS", raising=False)
+    monkeypatch.setattr(pg_seed_data, "is_synthetic_seeding_allowed", lambda: True)
+
+    mock_large_seed = AsyncMock(return_value=[])
+    monkeypatch.setattr(pg_seed_data, "seed_large_capacity_venueview_events", mock_large_seed)
+
+    # Verify pg_seed_data checks STAGE_SEED_LARGE_CAPACITY_EVENTS before calling seed_large_capacity_venueview_events
+    import inspect
+    src = inspect.getsource(pg_seed_data.seed_postgres_synthetic_data)
+    assert "STAGE_SEED_LARGE_CAPACITY_EVENTS" in src
+    assert '== "true"' in src

@@ -1,7 +1,7 @@
 import test from "node:test";
-import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import assert from "node:assert/strict";
 import ts from "typescript";
 import * as THREE from "three";
 
@@ -35,6 +35,7 @@ const venueEnv = loadTsModule("src/lib/venueview/venueEnvironment.ts", (id) => {
   if (id === "./proceduralTextures") return proceduralTextures;
   return undefined;
 });
+const envResolver = loadTsModule("src/lib/venueview/environmentResolver.ts");
 
 test("classifyVenueEnvironment distinguishes all 6 architectural venue types", () => {
   assert.equal(
@@ -189,4 +190,46 @@ test("computeSeatCameraAndSightline places eye at seated height facing stage", (
   assert.ok(frontSight.direction.z < 0, "Front seat camera must face toward stage (-Z)");
   assert.ok(rearSight.direction.z < 0, "Rear seat camera must face toward stage (-Z)");
   assert.ok(rearSight.distanceMeters > frontSight.distanceMeters, "Rear seat must be farther from stage than front seat");
+});
+
+test("resolvePlatformEnvironment classifies all 8 platform environments and maps to GLTF/HDRI pipelines", () => {
+  const cases = [
+    [{ venue_type: "outdoor_amphitheatre", is_outdoor: true }, "outdoor_amphitheatre", "amphitheatre"],
+    [{ venue_type: "outdoor_concert_ground", is_outdoor: true }, "outdoor_concert_ground", "stadium"],
+    [{ venue_type: "outdoor_stadium", is_outdoor: true }, "outdoor_stadium", "stadium"],
+    [{ venue_type: "open_air_performance_ground", is_outdoor: true }, "open_air_performance_ground", "amphitheatre"],
+    [{ venue_type: "indoor_theatre", is_outdoor: false }, "indoor_theatre", "indoor_cinema"],
+    [{ venue_type: "cinema", is_outdoor: false }, "cinema_auditorium", "indoor_cinema"],
+    [{ venue_type: "indoor_concert_hall", is_outdoor: false }, "indoor_concert_hall", "indoor_cinema"],
+    [{ venue_type: "community_hall", is_outdoor: false }, "community_space", "indoor_cinema"],
+  ];
+  for (const [meta, expectedEnv, expectedPipeline] of cases) {
+    const resolved = envResolver.resolvePlatformEnvironment({
+      venue_meta: meta,
+      levels: [],
+      sections: [],
+      zones: [],
+      seats: [],
+    });
+    assert.equal(resolved, expectedEnv);
+    const prof = envResolver.getEnvironmentProfile(resolved, 3000);
+    assert.equal(prof.rendererPipeline, expectedPipeline);
+    assert.ok(prof.hdrUrl.endsWith(".hdr"));
+  }
+});
+
+test("3D builders and VenueView3DViewer expose explicit asset error state without silent fallback", () => {
+  const root = path.resolve(import.meta.dirname, "..");
+  const viewerSrc = fs.readFileSync(path.join(root, "src/components/venueview/VenueView3DViewer.tsx"), "utf8");
+  assert.match(viewerSrc, /data-testid="venueview-3d-asset-error"/);
+  assert.match(viewerSrc, /onBuilderError/);
+
+  for (const rel of [
+    "src/lib/venueview/amphitheatreBuilder.ts",
+    "src/lib/venueview/stadiumBuilder.ts",
+    "src/lib/venueview/cinemaAuditoriumBuilder.ts",
+  ]) {
+    const src = fs.readFileSync(path.join(root, rel), "utf8");
+    assert.match(src, /onError\?:/, `${rel} must accept onError callback`);
+  }
 });
