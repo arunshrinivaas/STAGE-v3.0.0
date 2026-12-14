@@ -129,7 +129,7 @@ export function PerformerOperationsWorkspace() {
             Autonomous Performer Operations
           </h2>
           <p className="text-xs text-[#6B665E]">
-            Career profile, portfolio assets, deterministic opportunity matching, approval-gated Model 2 applications, calendar, and Model 1/2/3 earnings.
+            Career profile, portfolio assets, personalised opportunity matching, approval-gated applications, calendar, and earnings.
           </p>
         </div>
         <div className="flex gap-2">
@@ -203,7 +203,7 @@ export function PerformerOperationsWorkspace() {
             Discovered Opportunities ({matches.length})
           </div>
           {matches.length === 0 ? (
-            <div className="text-xs text-[#6B665E]">Click &ldquo;Discover Opportunities&rdquo; to run deterministic matching.</div>
+            <div className="text-xs text-[#6B665E]">Click &ldquo;Discover Opportunities&rdquo; to find matching events.</div>
           ) : (
             <div className="space-y-2">
               {matches.map((item) => (
@@ -321,7 +321,7 @@ export function PerformerOperationsWorkspace() {
         {/* Calendar & Earnings */}
         <div className="p-5 bg-white rounded-2xl border border-[#E8E5DC] space-y-4">
           <div className="text-sm font-semibold text-[#191817]">
-            Calendar Commitments ({calendar.length}) & Deterministic Earnings
+            Calendar Commitments ({calendar.length}) &amp; Expected Earnings
           </div>
           {earnings && (
             <div className="grid grid-cols-2 gap-2 text-xs">

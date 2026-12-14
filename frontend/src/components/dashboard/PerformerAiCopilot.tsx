@@ -275,14 +275,14 @@ Verified via STAGE National Cultural Platform`;
           <div>
             <div className="flex items-center gap-2">
               <h2 className="font-editorial text-xl font-medium text-[#191817]">
-                AI Stage & Proposal Co-Pilot
+                Stage &amp; Proposal Assistant
               </h2>
               <Badge variant="terracotta" size="sm">
-                StageMatch & CivicAssist
+                Recommendations &amp; Guidelines
               </Badge>
             </div>
             <p className="text-xs text-[#6B665E]">
-              Grounded acoustic discovery, technical rider audit, ChromaDB civic RAG guidelines, and conflict prevention.
+              Find suitable venues, review technical requirements, check planning guidelines, and avoid schedule conflicts.
             </p>
           </div>
         </div>
@@ -317,7 +317,7 @@ Verified via STAGE National Cultural Platform`;
                 : "text-[#6B665E] hover:text-[#191817]"
             }`}
           >
-            CivicAssist (RAG)
+            Event Guidelines
           </button>
           <button
             onClick={() => setActiveTab("conflicts")}
@@ -537,25 +537,25 @@ Verified via STAGE National Cultural Platform`;
             <ShieldCheckIcon size={18} className="shrink-0 mt-0.5" />
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <strong>CivicAssist Compliance Disclaimer:</strong>
+                <strong>About these guidelines</strong>
                 <Badge variant="status" size="sm">
-                  UNVERIFIED_SAMPLE_GUIDANCE_FOR_SIMULATION_ONLY
+                  Sample Planning Reference
                 </Badge>
               </div>
               <p className="text-[11px] leading-relaxed text-[#7A4B1A]">
-                STAGE CivicAssist provides informational civic compliance drafting based on indexed municipal sample guidelines. Official clearance requires physical or portal submission through designated urban local body (ULB) desks. STAGE is not an administrative issuing authority.
+                These are sample planning references. Please confirm applicable permissions, sound limits, and curfews with the relevant local authorities. STAGE is not an issuing authority.
               </p>
             </div>
           </div>
 
-          {/* RAG Corpus Citations */}
+          {/* Reference Guidelines */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-mono uppercase text-[#8E897F]">
-                ChromaDB Guidelines Corpus (DOC-CIVIC-001 - 004)
+              <span className="text-xs font-medium uppercase tracking-wider text-[#8E897F]">
+                Reference Guidelines (DOC-CIVIC-001 - 004)
               </span>
-              <span className="text-[11px] text-[#2D6638] font-mono">
-                Indexed in local vector store
+              <span className="text-[11px] text-[#2D6638] font-medium">
+                Locally available
               </span>
             </div>
 

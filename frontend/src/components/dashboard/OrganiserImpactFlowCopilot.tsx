@@ -698,14 +698,11 @@ export function OrganiserImpactFlowCopilot({ onPreFillCampaignModal }: Organiser
           <div>
             <div className="flex items-center gap-2">
               <h2 className="font-editorial text-xl font-medium text-[#191817]">
-                ImpactFlow & Civic Co-Pilot
+                Community Impact &amp; Event Permissions
               </h2>
-              <Badge variant="terracotta" size="sm">
-                Model 1: 70 / 15 / 15
-              </Badge>
             </div>
             <p className="text-xs text-[#6B665E]">
-              Deterministic net-distributable allocation calculator, structured municipal intimation drafting, and campaign assistant.
+              Review contribution shares, prepare permission letters, and draft community campaigns.
             </p>
           </div>
         </div>
@@ -720,7 +717,7 @@ export function OrganiserImpactFlowCopilot({ onPreFillCampaignModal }: Organiser
                 : "text-[#6B665E] hover:text-[#191817]"
             }`}
           >
-            70/15/15 Allocation
+            Contribution Breakdown
           </button>
           <button
             onClick={() => setActiveTab("permits")}
@@ -730,7 +727,7 @@ export function OrganiserImpactFlowCopilot({ onPreFillCampaignModal }: Organiser
                 : "text-[#6B665E] hover:text-[#191817]"
             }`}
           >
-            Municipal Intimation (RAG)
+            Event Permissions
           </button>
           <button
             onClick={() => setActiveTab("drafter")}
@@ -740,7 +737,7 @@ export function OrganiserImpactFlowCopilot({ onPreFillCampaignModal }: Organiser
                 : "text-[#6B665E] hover:text-[#191817]"
             }`}
           >
-            Campaign Drafter
+            Draft Campaign
           </button>
         </div>
       </div>
@@ -978,23 +975,23 @@ export function OrganiserImpactFlowCopilot({ onPreFillCampaignModal }: Organiser
             <ShieldCheckIcon size={18} className="shrink-0 mt-0.5" />
             <div className="space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
-                <strong>CivicAssist Source Transparency Notice:</strong>
+                <strong>About these guidelines</strong>
                 <Badge variant="status" size="sm">
-                  UNVERIFIED_SAMPLE_GUIDANCE_FOR_SIMULATION_ONLY
+                  Sample Planning Reference
                 </Badge>
               </div>
               <p className="text-[11px] leading-relaxed text-[#7A4B1A]">
-                Documents in the CivicAssist corpus are sample planning materials only. Applicable permissions, sound limits, curfews, and recipient departments require independent verification with local authorities. Generated letters are Draft intimations for organiser review and never constitute official permits or approvals.
+                These are sample planning references. Please confirm applicable permissions, restrictions and requirements with the relevant local authorities. Letters prepared here are drafts and are not official approvals.
               </p>
             </div>
           </div>
 
-          {/* Corpus / Retrieved Citations */}
+          {/* Reference Guidelines */}
           <div className="space-y-3">
-            <span className="text-xs font-mono uppercase text-[#8E897F] block">
+            <span className="text-xs font-medium uppercase tracking-wider text-[#8E897F] block">
               {activeDoc?.ragSources?.length
-                ? `Retrieved CivicAssist Citations (${activeDoc.ragSources.length})`
-                : "Sample Municipal Reference Corpus (Requires Local Verification)"}
+                ? `Reference Guidelines (${activeDoc.ragSources.length})`
+                : "Reference Guidelines (Verify with Local Authorities)"}
             </span>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {(activeDoc?.ragSources?.length ? activeDoc.ragSources : civicDocuments).map((doc: any, idx: number) => (

@@ -792,14 +792,14 @@ export default function CauseOrganiserDashboardPage() {
               <div>
                 <div className="flex items-center gap-2">
                   <h2 className="font-editorial text-xl font-medium text-[#191817]">
-                    Deterministic Real-World Impact Calculator
+                    Impact Allocation Calculator
                   </h2>
                   <Badge variant="terracotta" size="sm">
                     Formula-Driven
                   </Badge>
                 </div>
                 <p className="text-xs text-[#6B665E] mt-0.5">
-                  Calculated deterministically from total pool (₹{totalRaised.toLocaleString()}) using standardized unit allocation formulas.
+                  Calculated from total pool (₹{totalRaised.toLocaleString()}) using standard allocation formulas.
                 </p>
               </div>
 
@@ -876,7 +876,7 @@ export default function CauseOrganiserDashboardPage() {
 
                 <div className="p-3 bg-[#F4F2EC] rounded-xl text-[11px] text-[#6B665E] flex items-center justify-between">
                   <span>Verified unit formulas: ₹8k/instrument · ₹1.5k/workshop hr · ₹25k/bard stipend · ₹120k/solar rig</span>
-                  <Badge variant="status" size="sm">Deterministic Formula</Badge>
+                  <Badge variant="status" size="sm">Standard Formula</Badge>
                 </div>
               </div>
             ) : (

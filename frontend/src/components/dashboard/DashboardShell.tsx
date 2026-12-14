@@ -10,6 +10,7 @@ import {
   TicketIcon,
   HeartIcon,
   SparklesIcon,
+  ShieldCheckIcon,
 } from "@/components/ui/Icons";
 import { useStageStore } from "@/context/StageStoreContext";
 import { UnifiedAiAssistant } from "@/components/ai/UnifiedAiAssistant";
@@ -42,6 +43,12 @@ const NAV_TABS = [
     label: "Cause Organiser",
     path: "/dashboard/organiser",
     icon: HeartIcon,
+  },
+  {
+    roleId: "operations",
+    label: "Agent Operations",
+    path: "/dashboard/operations",
+    icon: ShieldCheckIcon,
   },
   {
     roleId: "command",
@@ -144,6 +151,34 @@ export function DashboardShell({ children }: DashboardShellProps) {
             </div>
           </div>
         </div>
+      ) : currentUser?.role === "organiser" ? (
+        <div className="border-b border-[#E8E5DC] bg-[#F4F2EC]/60 backdrop-blur-xs">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="flex items-center justify-between py-2 overflow-x-auto scrollbar-none">
+              <nav className="flex items-center gap-2" aria-label="Organiser Workspace Tabs">
+                {NAV_TABS.filter((t) => ["organiser", "operations", "command"].includes(t.roleId)).map((tab) => {
+                  const Icon = tab.icon;
+                  const isActive =
+                    pathname === tab.path || pathname.startsWith(tab.path + "/");
+                  return (
+                    <Link
+                      key={tab.roleId}
+                      href={tab.path}
+                      className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition-all ${
+                        isActive
+                          ? "bg-[#191817] text-white shadow-2xs"
+                          : "bg-white text-[#6B665E] hover:text-[#191817] border border-[#E8E5DC]"
+                      }`}
+                    >
+                      <Icon size={14} />
+                      <span>{tab.label}</span>
+                    </Link>
+                  );
+                })}
+              </nav>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {/* Workspace Body */}
@@ -167,8 +202,8 @@ export function DashboardShell({ children }: DashboardShellProps) {
         </div>
       </footer>
 
-      {/* Persistent Unified AI Assistant across all authenticated workspaces */}
-      <UnifiedAiAssistant />
+      {/* Persistent Unified AI Assistant across workspaces (hidden on full-screen VenueView routes) */}
+      {!pathname?.startsWith("/dashboard/audience/events/") && <UnifiedAiAssistant />}
     </div>
   );
 }

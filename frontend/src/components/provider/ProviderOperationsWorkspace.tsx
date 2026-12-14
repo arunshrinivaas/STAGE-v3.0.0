@@ -417,7 +417,7 @@ export function ProviderOperationsWorkspace({ venues }: Props) {
         {/* Financial Settlements (Model 1/2/3) */}
         <div className="p-5 bg-white rounded-2xl border border-[#E8E5DC] space-y-4">
           <div className="text-sm font-semibold text-[#191817]">
-            Financial Settlements (Deterministic Ledger)
+            Financial Settlements
           </div>
           {settlements && (
             <div className="space-y-3 text-xs">

@@ -76,7 +76,7 @@ export function LedgerDetailsModal({
               <p className="text-xs text-[#6B665E]">
                 {isVoluntaryDonation
                   ? "Model 3 Voluntary Endowment Ledger Record (Simulated)"
-                  : "Deterministic Net Distributable Allocation Record (Not Externally Audited)"}
+                  : "Net Distributable Allocation Record (Simulated Preview)"}
               </p>
             </div>
           </div>
@@ -179,7 +179,7 @@ export function LedgerDetailsModal({
           {/* Immutable Proof & Simulation Notice */}
           <div className="p-4 bg-[#FAF4EB] border border-[#ECD9BA] rounded-2xl space-y-1.5 text-xs">
             <div className="font-semibold text-[#A66E2E] flex items-center justify-between">
-              <span>Deterministic Settlement Audit</span>
+              <span>Settlement Summary</span>
               <span className="text-[10px] font-mono">Simulated Demonstration</span>
             </div>
             <p className="text-[11px] text-[#78531C] leading-relaxed">
