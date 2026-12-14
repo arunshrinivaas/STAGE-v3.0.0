@@ -32,6 +32,30 @@ const APP_LABEL: Record<string, string> = {
   gmail: "Gmail",
 };
 
+function formatActionStatusLabel(act: any): string {
+  switch (act?.status) {
+    case "COMPLETED":
+      return "Completed";
+    case "RUNNING":
+    case "APPROVED":
+      return "In progress";
+    case "PENDING_APPROVAL":
+      return "Awaiting authorization";
+    case "REQUIRES_PERMISSION":
+      if (act?.requires_location) return "Awaiting location permission";
+      if (act?.requires_os_permission) return "Awaiting device connection";
+      return "Awaiting authorization";
+    case "RETRY_PENDING":
+      return "Retry scheduled";
+    case "FAILED":
+      return "Failed";
+    case "SKIPPED":
+      return "Not applicable";
+    default:
+      return String(act?.status || "").replace(/_/g, " ");
+  }
+}
+
 export function AutonomousJourneyPanel({ bookingId, compact = false }: AutonomousJourneyPanelProps) {
   const [detail, setDetail] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
@@ -197,7 +221,7 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
     ) : null;
   }
 
-  const { journey, actions = [], audit_logs = [], gmail_account: gmailAccount = null } = detail;
+  const { journey, actions = [], audit_logs = [], gmail_account: gmailAccount = null, execution_metrics: execMetrics = null } = detail;
   const hasPendingApproval = actions.some((a: any) => a.status === "PENDING_APPROVAL");
   const hasRetryable = actions.some((a: any) =>
     ["RETRY_PENDING", "FAILED", "REQUIRES_PERMISSION"].includes(a.status)
@@ -469,8 +493,15 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
 
       {/* Proposed / Executed Actions */}
       <div className="space-y-2">
-        <div className="font-bold uppercase tracking-wider text-[11px] text-[#6B655B]">
-          Coordinated Application Actions ({actions.length})
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-bold uppercase tracking-wider text-[11px] text-[#6B655B]">
+            Coordinated Application Actions ({actions.length})
+          </div>
+          {execMetrics && (
+            <span className="text-[10px] font-mono text-[#6B655B]">
+              {execMetrics.parallel_waves} wave(s) · max {execMetrics.max_parallel_tasks} parallel · {execMetrics.end_to_end_duration_ms}ms
+            </span>
+          )}
         </div>
         <div className="divide-y divide-[#E8E5DC] rounded-xl border border-[#E8E5DC] bg-[#FAF8F4]/50">
           {actions.map((act: any) => {
@@ -516,6 +547,26 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
                       </div>
                     )}
                     <div className="flex flex-wrap gap-1.5 mt-1 text-[10px]">
+                      {act.specialist_agent && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-mono">
+                          Agent: {act.specialist_agent}
+                        </span>
+                      )}
+                      {Array.isArray(act.dependencies) && act.dependencies.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-800">
+                          Depends on: {act.dependencies.map((d: string) => d.split(":").slice(1).join(":")).join(", ")}
+                        </span>
+                      )}
+                      {Number(act.retry_count || 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-yellow-50 border border-yellow-200 text-yellow-800">
+                          Retries: {act.retry_count}/{act.max_retries ?? 3}
+                        </span>
+                      )}
+                      {act.last_attempt_at && (
+                        <span className="px-1.5 py-0.5 rounded bg-white border border-[#E8E5DC] text-[#6B655B]">
+                          Last run: {new Date(act.last_attempt_at).toLocaleTimeString()}
+                        </span>
+                      )}
                       {act.requires_os_permission && (
                         <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
                           OS Permission Required
@@ -554,7 +605,7 @@ export function AutonomousJourneyPanel({ bookingId, compact = false }: Autonomou
                     STATUS_BADGE[act.status] || "bg-slate-100 text-slate-700 border-slate-200"
                   }`}
                 >
-                  {act.status.replace(/_/g, " ")}
+                  {formatActionStatusLabel(act)}
                 </span>
               </div>
             );

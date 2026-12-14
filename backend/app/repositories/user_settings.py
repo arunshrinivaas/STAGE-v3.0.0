@@ -79,7 +79,7 @@ class UserSettingsUpdate(BaseModel):
         return normalize_iana_timezone(str(value))
 
 
-_USER_SETTINGS_COLUMNS = """
+_USER_SETTINGS_BASE_COLUMNS = """
     user_id,
     theme,
     layout_density,
@@ -94,8 +94,12 @@ _USER_SETTINGS_COLUMNS = """
     calendar_sync_enabled,
     calendar_provider,
     reminder_advance_hours,
-    timezone,
     updated_at
+"""
+
+_USER_SETTINGS_COLUMNS = f"""
+    {_USER_SETTINGS_BASE_COLUMNS},
+    timezone
 """
 
 
@@ -106,11 +110,32 @@ class UserSettingsRepository(BaseAsyncRepository):
     ``commit()`` or ``rollback()``.
     """
 
+    async def _has_timezone_column(self) -> bool:
+        """Check whether ``user_settings.timezone`` exists (migration 0018+)."""
+        stmt = text(
+            """
+            SELECT 1 AS present
+            FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'user_settings'
+              AND column_name = 'timezone'
+            LIMIT 1
+            """
+        )
+        row = await self._fetch_one_mapping(
+            stmt,
+            {},
+            operation="check_user_settings_timezone_column",
+        )
+        return row is not None
+
     async def get_by_user_id(self, user_id: str) -> UserSettingsRecord | None:
         """Retrieve settings for ``user_id``, or ``None`` if not yet initialized."""
+        has_tz = await self._has_timezone_column()
+        cols = _USER_SETTINGS_COLUMNS if has_tz else _USER_SETTINGS_BASE_COLUMNS
         stmt = text(
             f"""
-            SELECT {_USER_SETTINGS_COLUMNS}
+            SELECT {cols}
             FROM user_settings
             WHERE user_id = :user_id
             """
@@ -163,6 +188,9 @@ class UserSettingsRepository(BaseAsyncRepository):
             if updates.preferred_recommendation_categories is not None
             else None
         )
+        has_tz = await self._has_timezone_column()
+        cols = _USER_SETTINGS_COLUMNS if has_tz else _USER_SETTINGS_BASE_COLUMNS
+        tz_set = "timezone = COALESCE(CAST(:timezone AS text), timezone)," if has_tz else ""
         stmt = text(
             f"""
             UPDATE user_settings
@@ -182,31 +210,33 @@ class UserSettingsRepository(BaseAsyncRepository):
                 calendar_sync_enabled = COALESCE(CAST(:calendar_sync_enabled AS boolean), calendar_sync_enabled),
                 calendar_provider = COALESCE(CAST(:calendar_provider AS text), calendar_provider),
                 reminder_advance_hours = COALESCE(CAST(:reminder_advance_hours AS integer), reminder_advance_hours),
-                timezone = COALESCE(CAST(:timezone AS text), timezone),
+                {tz_set}
                 updated_at = NOW()
             WHERE user_id = :user_id
-            RETURNING {_USER_SETTINGS_COLUMNS}
+            RETURNING {cols}
             """
         )
+        params: dict[str, Any] = {
+            "user_id": user_id,
+            "theme": updates.theme,
+            "layout_density": updates.layout_density,
+            "email_notifications": updates.email_notifications,
+            "booking_confirmations": updates.booking_confirmations,
+            "request_status_updates": updates.request_status_updates,
+            "cause_updates": updates.cause_updates,
+            "ai_recommendations": updates.ai_recommendations,
+            "proactive_ai_assistance": updates.proactive_ai_assistance,
+            "ai_notification_preferences": updates.ai_notification_preferences,
+            "preferred_recommendation_categories": categories_json,
+            "calendar_sync_enabled": updates.calendar_sync_enabled,
+            "calendar_provider": updates.calendar_provider,
+            "reminder_advance_hours": updates.reminder_advance_hours,
+        }
+        if has_tz:
+            params["timezone"] = updates.timezone
         row = await self._fetch_one_mapping(
             stmt,
-            {
-                "user_id": user_id,
-                "theme": updates.theme,
-                "layout_density": updates.layout_density,
-                "email_notifications": updates.email_notifications,
-                "booking_confirmations": updates.booking_confirmations,
-                "request_status_updates": updates.request_status_updates,
-                "cause_updates": updates.cause_updates,
-                "ai_recommendations": updates.ai_recommendations,
-                "proactive_ai_assistance": updates.proactive_ai_assistance,
-                "ai_notification_preferences": updates.ai_notification_preferences,
-                "preferred_recommendation_categories": categories_json,
-                "calendar_sync_enabled": updates.calendar_sync_enabled,
-                "calendar_provider": updates.calendar_provider,
-                "reminder_advance_hours": updates.reminder_advance_hours,
-                "timezone": updates.timezone,
-            },
+            params,
             operation="update_user_settings",
         )
         if row is None:

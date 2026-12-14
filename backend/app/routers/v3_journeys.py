@@ -156,9 +156,8 @@ async def prepare_journey(
         origin_label=payload.origin_label if payload else None,
         origin_lat=payload.origin_lat if payload else None,
         origin_lng=payload.origin_lng if payload else None,
+        authenticated_user_id=current_user.id if current_user.role != "admin" else None,
     )
-    if detail["journey"]["user_id"] != current_user.id and current_user.role != "admin":
-        raise HTTPException(status_code=403, detail="Forbidden")
     await session.commit()
     return detail
 

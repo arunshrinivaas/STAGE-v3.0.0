@@ -51,13 +51,29 @@ async function request<T>(endpoint: string, options?: RequestInit): Promise<T> {
     }
   }
 
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      ...headers,
-      ...options?.headers,
-    },
-  });
+  const controller = options?.signal ? null : new AbortController();
+  const timeoutId = controller
+    ? setTimeout(() => controller.abort(), 15000)
+    : null;
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      signal: options?.signal ?? controller?.signal,
+      headers: {
+        ...headers,
+        ...options?.headers,
+      },
+    });
+  } catch (err: unknown) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new ApiError("Request timed out while contacting STAGE backend.", 504);
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+  }
 
   if (!response.ok) {
     let errorMessage = `HTTP error ${response.status}: ${response.statusText}`;
@@ -1268,4 +1284,48 @@ export const api = {
     request<{ id: string; status: string; released: boolean }>(`/api/v3/venueview/holds/${holdId}`, {
       method: "DELETE",
     }),
+
+  // Task 3: Unified Agent Operations Center
+  getOperationsOverview: (limit: number = 25) =>
+    request<any>(`/api/v3/operations/overview?limit=${limit}`),
+
+  getOperationsEvents: () =>
+    request<any[]>("/api/v3/operations/events"),
+
+  runEventOperations: (
+    eventId: string,
+    runType: "readiness_assessment" | "performer_curation" | "civic_compliance",
+    options?: { idempotencyKey?: string; asyncMode?: boolean }
+  ) =>
+    request<any>(`/api/v3/operations/events/${eventId}/run`, {
+      method: "POST",
+      body: JSON.stringify({
+        run_type: runType,
+        idempotency_key: options?.idempotencyKey,
+        async_mode: options?.asyncMode ?? true,
+      }),
+    }),
+
+  getOperationsRunDetail: (taskId: string) =>
+    request<any>(`/api/v3/operations/runs/${taskId}`),
+
+  planCorrectiveActions: (taskId: string, idempotencyKey?: string) =>
+    request<any>(`/api/v3/operations/runs/${taskId}/corrective-actions/plan`, {
+      method: "POST",
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    }),
+
+  executeCorrectiveAction: (taskId: string, actionId: string) =>
+    request<any>(`/api/v3/operations/runs/${taskId}/corrective-actions/${actionId}/execute`, {
+      method: "POST",
+    }),
+
+  decideOperationsApproval: (approvalId: string, approved: boolean, decisionNote?: string) =>
+    request<any>(`/api/v3/operations/approvals/${approvalId}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ approved, decision_note: decisionNote }),
+    }),
+
+  getOperationsJourneys: () =>
+    request<any[]>("/api/v3/operations/journeys"),
 };

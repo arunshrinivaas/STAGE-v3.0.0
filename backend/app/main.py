@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -51,6 +52,7 @@ from app.routers.v3_talent import (
 from app.routers.v3_venues import router as v3_venues_router
 from app.routers.v3_venueview import router as v3_venueview_router
 from app.routers.v3_journeys import router as v3_journeys_router
+from app.routers.v3_operations import router as v3_operations_router
 from app.routers.v3_provider_ops import router as v3_provider_ops_router
 from app.routers.v3_performer_ops import router as v3_performer_ops_router
 
@@ -64,9 +66,10 @@ async def lifespan(app: FastAPI):
     # Initialize multi-agent service and local MCP venue server integration
     await agent_service.initialize()
     if get_session_factory() is not None:
-        async with get_session_factory()() as seed_session:
-            await seed_postgres_synthetic_data(seed_session)
-            await seed_session.commit()
+        if os.getenv("STAGE_SKIP_STARTUP_SEED") != "1":
+            async with get_session_factory()() as seed_session:
+                await seed_postgres_synthetic_data(seed_session)
+                await seed_session.commit()
         await pg_agentic_worker.start()
     # Initialize Kafka outbox publisher and consumer groups if enabled
     if settings.kafka_enabled:
@@ -139,6 +142,7 @@ app.include_router(v3_opportunities_router)
 app.include_router(v3_applications_router)
 app.include_router(v3_venueview_router)
 app.include_router(v3_journeys_router)
+app.include_router(v3_operations_router)
 
 @app.get("/")
 def root():

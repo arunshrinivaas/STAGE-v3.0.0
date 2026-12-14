@@ -88,13 +88,19 @@ function LoginContent() {
     return () => clearInterval(timer);
   }, []);
 
-  // Redirect to common homepage if already authenticated
+  const hasRedirectedRef = React.useRef(false);
+
+  // Redirect to common homepage if already authenticated (single-fire guard)
   useEffect(() => {
     if (currentUser) {
+      if (hasRedirectedRef.current) return;
+      hasRedirectedRef.current = true;
       if (currentUser.role === "admin") {
         setDemoMode(true);
       }
       router.push("/");
+    } else {
+      hasRedirectedRef.current = false;
     }
   }, [currentUser, router, setDemoMode]);
 
@@ -107,6 +113,7 @@ function LoginContent() {
       if (user.role === "admin") {
         setDemoMode(true);
       }
+      hasRedirectedRef.current = true;
       router.push("/");
     } catch (err: any) {
       setErrorMessage(

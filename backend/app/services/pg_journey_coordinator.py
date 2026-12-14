@@ -6,6 +6,7 @@ durable per-action state, partial-failure isolation, and lifecycle change synchr
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import math
@@ -20,6 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.repositories.agentic_comms import AgenticCommsRepository
 from app.repositories.journeys import JourneyRepository, compute_payload_hash
 from app.repositories.users import UserRepository
+from app.services.journey_dag_engine import (
+    AgentExecutionResult,
+    build_action_dependencies,
+    execute_journey_dag,
+)
 from app.services.pg_comms_engine import (
     AutonomousCommsService,
     EmailProviderProtocol,
@@ -216,10 +222,13 @@ class JourneyCoordinator:
         origin_label: Optional[str] = None,
         origin_lat: Optional[float] = None,
         origin_lng: Optional[float] = None,
+        authenticated_user_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Event Journey Planner Agent: idempotently create itinerary & consolidated approval plan."""
         existing = await self.repo.get_by_booking(booking_id)
         if existing:
+            if authenticated_user_id and existing["user_id"] != authenticated_user_id:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
             return await self.get_journey_detail(existing["id"], existing["user_id"])
 
         b_row = (
@@ -236,16 +245,29 @@ class JourneyCoordinator:
                 detail=f"Cannot prepare journey for booking with status '{b_row['status']}'.",
             )
 
-        # Resolve owner user_id from attendee_email
-        u_row = (
-            await self.session.execute(
-                text("SELECT id, name, email FROM users WHERE LOWER(email) = LOWER(:em) LIMIT 1"),
-                {"em": b_row["attendee_email"]},
-            )
-        ).mappings().first()
+        # Resolve booking owner deterministically from bookings.user_id first;
+        # fall back to attendee_email only for legacy rows without user_id.
+        u_row = None
+        if b_row.get("user_id"):
+            u_row = (
+                await self.session.execute(
+                    text("SELECT id, name, email, timezone FROM users WHERE id = :uid LIMIT 1"),
+                    {"uid": b_row["user_id"]},
+                )
+            ).mappings().first()
+        elif b_row.get("attendee_email"):
+            u_row = (
+                await self.session.execute(
+                    text("SELECT id, name, email, timezone FROM users WHERE LOWER(email) = LOWER(:em) LIMIT 1"),
+                    {"em": b_row["attendee_email"]},
+                )
+            ).mappings().first()
         if not u_row:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Booking user not found.")
         user_id = u_row["id"]
+        if authenticated_user_id and user_id != authenticated_user_id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+        user_tz = str(u_row.get("timezone") or "Asia/Kolkata")
 
         ev_row = (
             await self.session.execute(
@@ -366,69 +388,152 @@ class JourneyCoordinator:
                 "operation_type": "create",
                 "specialist_agent": "calendar_agent",
                 "title": f"Create Calendar Event: {b_row['event_title']}",
-                "preview_summary": f"Add '{b_row['event_title']}' at {venue_name} ({start_dt.strftime('%b %d %I:%M %p')}) with ref {bcode}.",
+                "preview_summary": f"Add '{b_row['event_title']}' at {venue_name} ({start_dt.strftime('%b %d %I:%M %p')} {user_tz}) with ref {bcode}.",
                 "idempotency_key": f"{bid}:calendar:create",
                 "requires_os_permission": True,
                 "payload_json": {
                     "title": f"STAGE: {b_row['event_title']}",
                     "start_iso": start_dt.isoformat(),
                     "end_iso": end_dt.isoformat(),
+                    "timezone": user_tz,
                     "location": venue_address,
-                    "description": f"STAGE Booking Ref: {bcode}\nTickets: {b_row['ticket_count']}\nArrive by: {rec_arrival.isoformat()}",
-                    "notes": f"STAGE Booking Ref: {bcode}\nTickets: {b_row['ticket_count']}\nArrive by: {rec_arrival.isoformat()}",
-                    "booking_code": bcode,
-                },
-            }
-        )
-
-        rem_trigger = departure_dt or (start_dt - timedelta(hours=2))
-        await self.repo.upsert_action(
-            {
-                "journey_id": jid,
-                "booking_id": bid,
-                "user_id": user_id,
-                "target_app": "reminders",
-                "operation_type": "create",
-                "specialist_agent": "reminder_agent",
-                "title": "Create Event Preparation & Departure Reminder",
-                "preview_summary": f"Remind at {rem_trigger.strftime('%b %d %I:%M %p')} to depart for {venue_name} (ref {bcode}).",
-                "idempotency_key": f"{bid}:reminders:create",
-                "requires_os_permission": True,
-                "payload_json": {
-                    "title": f"Depart for {b_row['event_title']} ({bcode})",
-                    "due_iso": rem_trigger.isoformat(),
-                    "due_date_iso": rem_trigger.isoformat(),
+                    "lat": venue_lat,
+                    "lng": venue_lng,
+                    "maps_url": route_info["apple_maps_url"],
+                    "description": (
+                        f"STAGE Booking Ref: {bcode}\n"
+                        f"Tickets: {b_row['ticket_count']}\n"
+                        f"Timezone: {user_tz}\n"
+                        f"Arrive by: {rec_arrival.isoformat()}\n"
+                        f"Maps: {route_info['apple_maps_url']}"
+                    ),
                     "notes": (
-                        f"Event: {b_row['event_title']}\n"
-                        f"Date/Time: {start_dt.isoformat()}\n"
-                        f"Venue: {venue_address}\n"
-                        f"Booking Ref: {bcode}\n"
+                        f"STAGE Booking Ref: {bcode}\n"
+                        f"Tickets: {b_row['ticket_count']}\n"
+                        f"Timezone: {user_tz}\n"
+                        f"Arrive by: {rec_arrival.isoformat()}\n"
                         f"Maps: {route_info['apple_maps_url']}"
                     ),
                     "booking_code": bcode,
-                    "booking_ref": bcode,
                 },
             }
         )
 
+        now_utc = datetime.now(timezone.utc)
+
+        def _guard_future_reminder(candidate: datetime, label: str) -> tuple[datetime, str]:
+            if candidate <= now_utc:
+                adjusted = now_utc + timedelta(minutes=5)
+                return adjusted, f"{label} (adjusted to imminent schedule)"
+            return candidate, label
+
+        prep_trigger, prep_note = _guard_future_reminder(
+            start_dt - timedelta(hours=24),
+            "Event preparation reminder",
+        )
+        dep_trigger, dep_note = _guard_future_reminder(
+            departure_dt or (start_dt - timedelta(hours=2)),
+            "Departure reminder",
+        )
+        day_trigger, day_note = _guard_future_reminder(
+            start_dt - timedelta(hours=4),
+            "Event-day reminder",
+        )
+
+        for r_key, r_title, r_dt, r_desc in (
+            ("prep", f"Prepare for {b_row['event_title']} ({bcode})", prep_trigger, prep_note),
+            ("departure", f"Depart for {b_row['event_title']} ({bcode})", dep_trigger, dep_note),
+            ("event_day", f"Event Day: {b_row['event_title']} ({bcode})", day_trigger, day_note),
+        ):
+            await self.repo.upsert_action(
+                {
+                    "journey_id": jid,
+                    "booking_id": bid,
+                    "user_id": user_id,
+                    "target_app": "reminders",
+                    "operation_type": "create",
+                    "specialist_agent": "reminder_agent",
+                    "title": f"Create {r_desc}: {b_row['event_title']}",
+                    "preview_summary": f"{r_desc} at {r_dt.strftime('%b %d %I:%M %p')} for {venue_name} (ref {bcode}).",
+                    "idempotency_key": f"{bid}:reminders:{r_key}",
+                    "requires_os_permission": True,
+                    "payload_json": {
+                        "title": r_title,
+                        "due_iso": r_dt.isoformat(),
+                        "due_date_iso": r_dt.isoformat(),
+                        "timezone": user_tz,
+                        "notes": (
+                            f"{r_desc}\n"
+                            f"Event: {b_row['event_title']}\n"
+                            f"Date/Time: {start_dt.isoformat()} ({user_tz})\n"
+                            f"Venue: {venue_address}\n"
+                            f"Booking Ref: {bcode}\n"
+                            f"Maps: {route_info['apple_maps_url']}"
+                        ),
+                        "booking_code": bcode,
+                        "booking_ref": bcode,
+                    },
+                }
+            )
+
+        event_date_str = ev_row["date"] if ev_row else b_row["event_date"]
+        event_model_str = (ev_row.get("event_model") if ev_row else None) or "stage_event"
+        is_sim = bool(b_row.get("is_simulated"))
+        coord_text = (
+            f"{venue_lat}, {venue_lng}"
+            if venue_lat is not None and venue_lng is not None
+            else "Unverified / Unavailable"
+        )
+        origin_text = origin_label or "Unavailable (awaiting location permission)"
+        dist_text = f"{travel_res.road_distance_km} km" if travel_res.road_distance_km is not None else "Unavailable"
+        dur_text = f"{travel_min} min" if travel_min is not None else "Unavailable"
+        dep_text = departure_dt.isoformat() if departure_dt else "Unavailable (origin/route required)"
+        gmail_url = f"https://www.google.com/maps/search/?api=1&query={venue_lat},{venue_lng}" if (venue_lat is not None and venue_lng is not None) else f"https://www.google.com/maps/search/?api=1&query={venue_address.replace(' ', '+')}"
+
         note_lines = [
-            f"# {b_row['event_title']} [Managed by STAGE]",
+            f"# STAGE | {b_row['event_title']} | {event_date_str}",
             f"<!-- STAGE-MANAGED-START:{bcode} -->",
-            f"Booking Reference: {bcode}",
-            f"Tickets: {b_row['ticket_count']} | Total: {b_row['total_paid']} {b_row['currency']}",
-            f"Start: {start_dt.isoformat()}",
-            f"Venue: {venue_name}",
-            f"Address: {venue_address}",
-        ]
-        if ev_row and ev_row.get("performer_name"):
-            note_lines.append(f"Performer: {ev_row['performer_name']}")
-        if ev_row and ev_row.get("cause_percentage") is not None:
-            note_lines.append(f"Cause Share: {ev_row['cause_percentage']}%")
-        note_lines.extend([
-            f"Recommended Arrival: {rec_arrival.isoformat()}",
-            f"Apple Maps Route: {route_info['apple_maps_url']}",
+            "## A. Booking Confirmation",
+            f"- Event: {b_row['event_title']}",
+            f"- Booking Reference: {bcode}",
+            f"- Booking Model: {event_model_str}",
+            f"- Status: {b_row['status']}",
+            f"- Pass Quantity: {b_row['ticket_count']}",
+            f"- Attendee: {b_row['attendee_name']}",
+            f"- Total Paid: {b_row['total_paid']} {b_row['currency']}" + (" (Simulated Payment)" if is_sim else ""),
+            "",
+            "## B. Event Information",
+            f"- Date: {event_date_str}",
+            f"- Window: {start_dt.isoformat()} -> {end_dt.isoformat()}",
+            f"- Timezone: {user_tz}",
+            f"- Venue: {venue_name}",
+            f"- Address: {venue_address}",
+            "",
+            "## C. Location & Maps",
+            f"- Coordinates: {coord_text}",
+            f"- Apple Maps: {route_info['apple_maps_url']}",
+            f"- Google Maps: {gmail_url}",
+            f"- Provenance: {travel_res.provenance_status}",
+            "",
+            "## D. Travel & Navigation Plan",
+            f"- Origin: {origin_text}",
+            f"- Mode: {travel_mode}",
+            f"- Distance: {dist_text} | Duration: {dur_text}",
+            f"- Suggested Departure: {dep_text}",
+            f"- Recommended Arrival: {rec_arrival.isoformat()}",
+            "",
+            "## E. Timeline & Preparation",
+            f"- Preparation Reminder: {prep_trigger.isoformat()}",
+            f"- Departure Milestone: {dep_trigger.isoformat()}",
+            f"- Event Start: {start_dt.isoformat()} -> End: {end_dt.isoformat()}",
+            "",
+            "## F. Booking & Pass References",
+            f"- Digital Pass Verification: /verify-pass (Booking Ref: {bcode})",
+            "",
+            "## G. Synchronization Status",
+            "- Journey Plan Prepared: Completed (individual adapter sync status tracked in STAGE Journey Panel)",
             f"<!-- STAGE-MANAGED-END:{bcode} -->",
-        ])
+        ]
         note_body = "\n".join(note_lines) + "\n"
         await self.repo.upsert_action(
             {
@@ -438,13 +543,13 @@ class JourneyCoordinator:
                 "target_app": "notes",
                 "operation_type": "create",
                 "specialist_agent": "notes_agent",
-                "title": f"Create Event Itinerary Note ({bcode})",
-                "preview_summary": f"Save booking ref {bcode}, venue address, arrival time, and route in Notes.",
+                "title": f"Create Event Journey Plan Note ({bcode})",
+                "preview_summary": f"Save 7-section itinerary, maps, travel plan & pass ref {bcode} in Apple Notes.",
                 "idempotency_key": f"{bid}:notes:create",
                 "requires_os_permission": True,
                 "payload_json": {
-                    "name": f"STAGE Itinerary — {b_row['event_title']} ({bcode})",
-                    "title": f"STAGE Itinerary — {b_row['event_title']} ({bcode})",
+                    "name": f"STAGE | {b_row['event_title']} | {event_date_str}",
+                    "title": f"STAGE | {b_row['event_title']} | {event_date_str}",
                     "body": note_body,
                     "booking_ref": bcode,
                     "booking_code": bcode,
@@ -477,22 +582,29 @@ class JourneyCoordinator:
             }
         )
 
+        owner_email = u_row["email"]
+        sim_note = "\nPayment Note: This booking uses STAGE simulated payment processing." if is_sim else ""
         await self._prepare_journey_gmail_action(
             journey_id=jid,
             booking_id=bid,
             user_id=user_id,
             event_id=b_row["event_id"],
             booking_code=bcode,
-            recipient_email=b_row["attendee_email"],
-            recipient_name=u_row["name"] or b_row["attendee_email"],
+            recipient_email=owner_email,
+            recipient_name=u_row["name"] or owner_email,
             title=f"Send Booking Confirmation Email ({bcode})",
-            preview_summary=f"Email itinerary & pass details to {b_row['attendee_email']}.",
+            preview_summary=f"Email itinerary & pass details to {owner_email}.",
             subject=f"STAGE Booking Confirmed: {b_row['event_title']} ({bcode})",
             body_text=(
-                f"Your booking {bcode} for {b_row['event_title']} is confirmed.\n"
-                f"Venue: {venue_address}\n"
-                f"Start: {start_dt.isoformat()}\n"
-                f"Route: {route_info['apple_maps_url']}"
+                f"Booking Confirmed: {b_row['event_title']} ({event_model_str})\n"
+                f"Booking Reference: {bcode}\n"
+                f"Status: {b_row['status']}\n"
+                f"Attendee: {b_row['attendee_name']} | Passes: {b_row['ticket_count']}\n"
+                f"Date/Time: {start_dt.isoformat()} ({user_tz})\n"
+                f"Venue: {venue_name}, {venue_address}\n"
+                f"Digital Pass Verification: /verify-pass\n"
+                f"Maps & Directions: {route_info['apple_maps_url']}"
+                f"{sim_note}"
             ),
             idempotency_key=f"{bid}:gmail:send_email",
         )
@@ -502,7 +614,7 @@ class JourneyCoordinator:
             user_id=user_id,
             event_type="journey.planned",
             actor="event_journey_planner_agent",
-            message=f"Prepared consolidated 5-action itinerary plan for booking {bcode}.",
+            message=f"Prepared consolidated 7-action itinerary plan for booking {bcode}.",
             metadata={"plan_id": plan_id, "source_outbox_event_id": source_outbox_event_id},
         )
         return await self.get_journey_detail(jid, user_id)
@@ -619,34 +731,81 @@ class JourneyCoordinator:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Journey consent has been revoked.")
 
         actions = await self.repo.list_actions(journey["id"])
-        for act in actions:
-            if not act["approved_by_user"] or act["status"] not in ("APPROVED", "RETRY_PENDING", "REQUIRES_PERMISSION"):
-                continue
+        db_lock = asyncio.Lock()
+
+        async def _execute_single(
+            act: Dict[str, Any],
+            upstream_results: Dict[str, AgentExecutionResult],
+        ) -> AgentExecutionResult:
+            ik = str(act["idempotency_key"])
+            deps = build_action_dependencies(str(journey["booking_id"]), ik)
 
             # Integrity check: reject payload tampering after approval
             expected_hash = compute_payload_hash(act["payload_json"])
             if expected_hash != act["payload_hash"]:
+                async with db_lock:
+                    await self.repo.update_action(
+                        act["id"],
+                        {
+                            "status": "FAILED",
+                            "error_message": "Payload hash mismatch after approval; execution blocked.",
+                        },
+                    )
+                    await self.repo.add_audit_log(
+                        journey_id=journey["id"],
+                        user_id=user_id,
+                        action_id=act["id"],
+                        event_type="action.tamper_rejected",
+                        actor="policy_guard",
+                        message=f"Rejected {act['target_app']} action due to payload modification after approval.",
+                    )
+                return AgentExecutionResult(
+                    journey_id=str(journey["id"]),
+                    task_id=str(act["id"]),
+                    agent_identity=str(act["specialist_agent"]),
+                    input_context_ref=f"booking:{journey.get('booking_code')}",
+                    execution_status="FAILED",
+                    fact_classification="verified_fact",
+                    dependencies=deps,
+                    error_details="Payload hash mismatch after approval; execution blocked.",
+                )
+
+            # Dynamic replanning: if departure reminder depends on maps and maps has unavailable origin/route,
+            # keep departure reminder awaiting location/route rather than fabricating an estimate.
+            if ik.endswith(":reminders:departure"):
+                maps_res = upstream_results.get(f"{journey['booking_id']}:maps:prepare_route")
+                if maps_res and maps_res.structured_result.get("route_unavailable"):
+                    msg = "Awaiting location permission / verified route before scheduling departure reminder."
+                    async with db_lock:
+                        await self.repo.update_action(
+                            act["id"],
+                            {"status": "REQUIRES_PERMISSION", "error_message": msg},
+                        )
+                        await self.repo.add_audit_log(
+                            journey_id=journey["id"],
+                            user_id=user_id,
+                            action_id=act["id"],
+                            event_type="action.replanned_blocked",
+                            actor="stage_orchestrator",
+                            message=msg,
+                        )
+                    return AgentExecutionResult(
+                        journey_id=str(journey["id"]),
+                        task_id=str(act["id"]),
+                        agent_identity=str(act["specialist_agent"]),
+                        input_context_ref=f"booking:{journey.get('booking_code')}",
+                        execution_status="AWAITING_AUTHORIZATION",
+                        fact_classification="missing_information",
+                        missing_information=["authorized_origin_or_route"],
+                        dependencies=deps,
+                        error_details=msg,
+                    )
+
+            async with db_lock:
                 await self.repo.update_action(
                     act["id"],
-                    {
-                        "status": "FAILED",
-                        "error_message": "Payload hash mismatch after approval; execution blocked.",
-                    },
+                    {"status": "RUNNING", "last_attempt_at": datetime.now(timezone.utc)},
                 )
-                await self.repo.add_audit_log(
-                    journey_id=journey["id"],
-                    user_id=user_id,
-                    action_id=act["id"],
-                    event_type="action.tamper_rejected",
-                    actor="policy_guard",
-                    message=f"Rejected {act['target_app']} action due to payload modification after approval.",
-                )
-                continue
-
-            await self.repo.update_action(
-                act["id"],
-                {"status": "RUNNING", "last_attempt_at": datetime.now(timezone.utc)},
-            )
             try:
                 res = await self._dispatch_external(
                     user_id=user_id,
@@ -662,72 +821,141 @@ class JourneyCoordinator:
                     or res.get("id")
                     or f"{act['target_app']}-{uuid.uuid4().hex[:8]}"
                 )
-                await self.repo.update_action(
-                    act["id"],
-                    {
-                        "status": "COMPLETED",
-                        "external_object_id": ext_id,
-                        "error_message": None,
-                        "completed_at": datetime.now(timezone.utc),
-                    },
+                route_unavailable = (
+                    act["target_app"] == "maps"
+                    and journey.get("travel_provenance_status") in ("UNAVAILABLE", None)
                 )
-                await self._record_external_id_on_journey(journey["id"], act["target_app"], ext_id)
-                await self.repo.add_audit_log(
-                    journey_id=journey["id"],
-                    user_id=user_id,
-                    action_id=act["id"],
-                    event_type="action.completed",
-                    actor=act["specialist_agent"],
-                    message=f"{act['target_app']} {act['operation_type']} completed (external ID: {ext_id}).",
+                async with db_lock:
+                    await self.repo.update_action(
+                        act["id"],
+                        {
+                            "status": "COMPLETED",
+                            "external_object_id": ext_id,
+                            "error_message": None,
+                            "completed_at": datetime.now(timezone.utc),
+                        },
+                    )
+                    await self._record_external_id_on_journey(journey["id"], act["target_app"], ext_id)
+                    await self.repo.add_audit_log(
+                        journey_id=journey["id"],
+                        user_id=user_id,
+                        action_id=act["id"],
+                        event_type="action.completed",
+                        actor=act["specialist_agent"],
+                        message=f"{act['target_app']} {act['operation_type']} completed (external ID: {ext_id}).",
+                    )
+                return AgentExecutionResult(
+                    journey_id=str(journey["id"]),
+                    task_id=str(act["id"]),
+                    agent_identity=str(act["specialist_agent"]),
+                    input_context_ref=f"booking:{journey.get('booking_code')}",
+                    structured_result={
+                        "external_object_id": ext_id,
+                        "route_unavailable": route_unavailable,
+                    },
+                    execution_status="SUCCEEDED",
+                    fact_classification="external_provider_result",
+                    dependencies=deps,
+                    evidence_refs={"external_object_id": ext_id},
                 )
             except _UncertainOutcomeDispatchError as u_err:
-                await self.repo.update_action(
-                    act["id"],
-                    {"status": "UNKNOWN_OUTCOME", "error_message": str(u_err)},
-                )
-                await self.repo.add_audit_log(
-                    journey_id=journey["id"],
-                    user_id=user_id,
-                    action_id=act["id"],
-                    event_type="action.unknown_outcome",
-                    actor=act["specialist_agent"],
-                    message=str(u_err),
+                async with db_lock:
+                    await self.repo.update_action(
+                        act["id"],
+                        {"status": "UNKNOWN_OUTCOME", "error_message": str(u_err)},
+                    )
+                    await self.repo.add_audit_log(
+                        journey_id=journey["id"],
+                        user_id=user_id,
+                        action_id=act["id"],
+                        event_type="action.unknown_outcome",
+                        actor=act["specialist_agent"],
+                        message=str(u_err),
+                    )
+                return AgentExecutionResult(
+                    journey_id=str(journey["id"]),
+                    task_id=str(act["id"]),
+                    agent_identity=str(act["specialist_agent"]),
+                    input_context_ref=f"booking:{journey.get('booking_code')}",
+                    execution_status="UNKNOWN_OUTCOME",
+                    fact_classification="missing_information",
+                    dependencies=deps,
+                    error_details=str(u_err),
                 )
             except PermissionError as p_err:
-                await self.repo.update_action(
-                    act["id"],
-                    {"status": "REQUIRES_PERMISSION", "error_message": str(p_err)},
-                )
-                await self.repo.add_audit_log(
-                    journey_id=journey["id"],
-                    user_id=user_id,
-                    action_id=act["id"],
-                    event_type="action.requires_permission",
-                    actor=act["specialist_agent"],
-                    message=str(p_err),
+                async with db_lock:
+                    await self.repo.update_action(
+                        act["id"],
+                        {"status": "REQUIRES_PERMISSION", "error_message": str(p_err)},
+                    )
+                    await self.repo.add_audit_log(
+                        journey_id=journey["id"],
+                        user_id=user_id,
+                        action_id=act["id"],
+                        event_type="action.requires_permission",
+                        actor=act["specialist_agent"],
+                        message=str(p_err),
+                    )
+                return AgentExecutionResult(
+                    journey_id=str(journey["id"]),
+                    task_id=str(act["id"]),
+                    agent_identity=str(act["specialist_agent"]),
+                    input_context_ref=f"booking:{journey.get('booking_code')}",
+                    execution_status="AWAITING_AUTHORIZATION",
+                    fact_classification="missing_information",
+                    dependencies=deps,
+                    error_details=str(p_err),
                 )
             except Exception as exc:
                 retries = int(act["retry_count"]) + 1
                 max_r = int(act["max_retries"])
                 new_status = "RETRY_PENDING" if retries < max_r else "FAILED"
                 backoff_sec = 30 * (2 ** min(retries - 1, 4))
-                await self.repo.update_action(
-                    act["id"],
-                    {
-                        "status": new_status,
-                        "retry_count": retries,
-                        "next_retry_at": datetime.now(timezone.utc) + timedelta(seconds=backoff_sec),
-                        "error_message": str(exc),
-                    },
+                async with db_lock:
+                    await self.repo.update_action(
+                        act["id"],
+                        {
+                            "status": new_status,
+                            "retry_count": retries,
+                            "next_retry_at": datetime.now(timezone.utc) + timedelta(seconds=backoff_sec),
+                            "error_message": str(exc),
+                        },
+                    )
+                    await self.repo.add_audit_log(
+                        journey_id=journey["id"],
+                        user_id=user_id,
+                        action_id=act["id"],
+                        event_type="action.failed",
+                        actor=act["specialist_agent"],
+                        message=f"{act['target_app']} failed ({new_status}): {exc}",
+                    )
+                return AgentExecutionResult(
+                    journey_id=str(journey["id"]),
+                    task_id=str(act["id"]),
+                    agent_identity=str(act["specialist_agent"]),
+                    input_context_ref=f"booking:{journey.get('booking_code')}",
+                    execution_status=new_status,
+                    fact_classification="missing_information",
+                    dependencies=deps,
+                    error_details=str(exc),
                 )
-                await self.repo.add_audit_log(
-                    journey_id=journey["id"],
-                    user_id=user_id,
-                    action_id=act["id"],
-                    event_type="action.failed",
-                    actor=act["specialist_agent"],
-                    message=f"{act['target_app']} failed ({new_status}): {exc}",
-                )
+
+        _, exec_metrics = await execute_journey_dag(
+            journey=journey,
+            actions=actions,
+            execute_single_action=_execute_single,
+        )
+        await self.repo.add_audit_log(
+            journey_id=journey["id"],
+            user_id=user_id,
+            event_type="journey.metrics",
+            actor="journey_supervisor",
+            message=(
+                f"Executed {exec_metrics.parallel_waves} wave(s) "
+                f"(max parallel={exec_metrics.max_parallel_tasks}) in {exec_metrics.end_to_end_duration_ms}ms."
+            ),
+            metadata=exec_metrics.model_dump(mode="json"),
+        )
 
         # Compute overall journey status
         refreshed_actions = await self.repo.list_actions(journey["id"])
@@ -1496,6 +1724,7 @@ class JourneyCoordinator:
         )
 
         for act in actions:
+            act["dependencies"] = build_action_dependencies(str(j["booking_id"]), str(act["idempotency_key"]))
             if act.get("target_app") == "gmail":
                 cmsg_id = (act.get("payload_json") or {}).get("communication_message_id")
                 if cmsg_id:
@@ -1506,6 +1735,15 @@ class JourneyCoordinator:
                         act["provider_thread_id"] = cmsg.provider_thread_id
                         act["comm_last_error"] = cmsg.last_error
 
+        latest_metrics = next(
+            (
+                log.get("metadata")
+                for log in reversed(audit_logs)
+                if log.get("event_type") == "journey.metrics" and isinstance(log.get("metadata"), dict)
+            ),
+            None,
+        )
+
         return {
             "journey": j,
             "actions": actions,
@@ -1513,4 +1751,5 @@ class JourneyCoordinator:
             "audit_logs": audit_logs,
             "policy": policy,
             "gmail_account": gmail_summary,
+            "execution_metrics": latest_metrics,
         }

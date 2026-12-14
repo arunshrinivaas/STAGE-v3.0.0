@@ -670,14 +670,14 @@ export function StageStoreProvider({
 
   const isMultiRole = currentUser?.role === "admin" || demoMode;
 
-  const setDemoMode = (enabled: boolean) => {
+  const setDemoMode = useCallback((enabled: boolean) => {
     setDemoModeState(enabled);
     try {
       localStorage.setItem("stage_demo_mode", enabled ? "true" : "false");
     } catch {
       // Ignore
     }
-  };
+  }, []);
 
   const refreshReminders = useCallback(async () => {
     try {
@@ -753,10 +753,36 @@ export function StageStoreProvider({
     }
   };
 
-  // Sync state from Backend API (with fallback)
+  // Sync state from Backend API (with role-aware & auth-aware gating)
   const refreshData = useCallback(async () => {
     setIsLoading(true);
     try {
+      let hasRealToken = false;
+      let activeRole: string | null = null;
+      if (typeof window !== "undefined") {
+        const tok =
+          localStorage.getItem("stage_v3_auth_token") ||
+          localStorage.getItem("stage_auth_token");
+        hasRealToken = Boolean(tok && !tok.startsWith("mock-tok-"));
+        try {
+          const rawUser = localStorage.getItem("stage_current_user");
+          if (rawUser) {
+            activeRole = (JSON.parse(rawUser) as { role?: string })?.role ?? null;
+          }
+        } catch {
+          // Ignore parse errors
+        }
+      }
+
+      const canAccessRequests =
+        hasRealToken &&
+        activeRole !== null &&
+        ["performer", "provider", "organiser", "admin"].includes(activeRole);
+      const canAccessTalentApps =
+        hasRealToken &&
+        activeRole !== null &&
+        ["performer", "organiser", "admin"].includes(activeRole);
+
       const [
         venuesData,
         eventsData,
@@ -768,11 +794,11 @@ export function StageStoreProvider({
       ] = await Promise.all([
         api.getV3Venues().catch(() => null),
         api.getV3Events().catch(() => null),
-        api.getRequests().catch(() => null),
+        canAccessRequests ? api.getRequests().catch(() => null) : Promise.resolve(null),
         api.getV3Causes().catch(() => null),
-        api.getBookings().catch(() => null),
-        api.getContributions().catch(() => null),
-        api.getNotifications().catch(() => null),
+        hasRealToken ? api.getBookings().catch(() => null) : Promise.resolve(null),
+        hasRealToken ? api.getContributions().catch(() => null) : Promise.resolve(null),
+        hasRealToken ? api.getNotifications().catch(() => null) : Promise.resolve(null),
       ]);
 
       if (Array.isArray(venuesData) && venuesData.length > 0) setVenues(venuesData);
@@ -785,13 +811,14 @@ export function StageStoreProvider({
       setIsOnline(true);
       setError(null);
 
-      if (
-        typeof window !== "undefined" &&
-        (localStorage.getItem("stage_auth_token") || localStorage.getItem("stage_v3_auth_token"))
-      ) {
+      if (hasRealToken) {
         api.getUserSettings().then((s) => setUserSettings(s)).catch(() => {});
         api.getReminders().then((r) => r && setReminders(r.reminders)).catch(() => {});
-        api.getMyTalentApplications().then((data) => data && setMyTalentApplications(data)).catch(() => {});
+        if (canAccessTalentApps) {
+          api.getMyTalentApplications().then((data) => data && setMyTalentApplications(data)).catch(() => {});
+        } else {
+          setMyTalentApplications([]);
+        }
         refreshMyPasses();
       }
       api.getTalentOpportunities().then((data) => data && setTalentOpportunities(data)).catch(() => {});
@@ -802,7 +829,7 @@ export function StageStoreProvider({
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [refreshMyPasses]);
 
   // Initialize UI role & saved preferences from localStorage + fetch from API
   useEffect(() => {
@@ -1030,12 +1057,20 @@ export function StageStoreProvider({
       localStorage.removeItem("stage_auth_token");
       localStorage.removeItem("stage_v3_auth_token");
       localStorage.removeItem("stage_current_user");
+      localStorage.removeItem("stage_demo_mode");
     } catch {
       // Ignore
     }
     setCurrentUser(null);
     setToken(null);
     setDemoModeState(false);
+    setUserSettings(null);
+    setReminders([]);
+    setMyPasses([]);
+    setMyTalentApplications([]);
+    setError(null);
+    setIsLoading(false);
+    setIsAuthLoaded(true);
   };
 
   // 1. Create Performance Request via API
